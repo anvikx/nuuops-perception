@@ -5,6 +5,7 @@ on a leg circle or on the wall behind the person.
 """
 
 import math
+from dataclasses import replace
 
 import pytest
 
@@ -12,6 +13,7 @@ from nuuops_perception.app.session_factory import create_session
 from nuuops_perception.model.acquisition_zone import AcquisitionZone
 from nuuops_perception.model.scan_frame import ScanFrame
 from nuuops_perception.model.target_status import TargetStatus
+from nuuops_perception.service.diagnostic_recorder import DiagnosticRecorder
 
 STREAM_ID = 7
 # The session clock and the stream time have different origins on a real robot.
@@ -68,12 +70,13 @@ def wall_range_mm(angle_rad, wall_distance_mm):
     return range_mm
 
 
-def scan_points_mm(person_mm, wall_distance_mm):
-    """Return the hits of one sweep. person_mm is None when the person is not in the scene."""
-    legs_mm = []
-    if person_mm is not None:
-        x_mm, y_mm = person_mm
-        legs_mm = [(x_mm, y_mm - LEG_SPACING_MM / 2), (x_mm, y_mm + LEG_SPACING_MM / 2)]
+def scan_points_mm(people_mm, wall_distance_mm):
+    """Return the hits of one sweep. people_mm is empty when no person is in the scene."""
+    legs_mm = [
+        (x_mm, y_mm + side_mm)
+        for x_mm, y_mm in people_mm
+        for side_mm in (-LEG_SPACING_MM / 2, LEG_SPACING_MM / 2)
+    ]
 
     points_mm = []
     for angle_rad in BEAM_ANGLES_RAD:
@@ -89,15 +92,15 @@ def scan_points_mm(person_mm, wall_distance_mm):
 class ParkedScene:
     """A session, its fake monotonic clock and the scan stream that feeds it."""
 
-    def __init__(self):
+    def __init__(self, diagnostics=None):
         self.now_ns = CLOCK_ORIGIN_NS
         self.sequence = 0
         self.points_mm = None
-        self.session = create_session(clock_ns=lambda: self.now_ns)
+        self.session = create_session(clock_ns=lambda: self.now_ns, diagnostics=diagnostics)
 
-    def scan(self, person_mm):
+    def scan(self, *people_mm):
         wall_distance_mm = WALL_DISTANCE_MM + WALL_JITTER_MM * (self.sequence % 2)
-        points_mm = scan_points_mm(person_mm, wall_distance_mm)
+        points_mm = scan_points_mm(people_mm, wall_distance_mm)
         assert points_mm != self.points_mm, "the publisher would suppress this scan"
         self.points_mm = points_mm
 
@@ -189,7 +192,7 @@ def test_departed_person_leaves_no_marker(locked_scene):
     assert last_seen.status is TargetStatus.LOCKED
 
     for scan_number in range(STANDING_SCANS):
-        departed = locked_scene.scan(None)
+        departed = locked_scene.scan()
 
         assert departed.status is TargetStatus.LOST, f"empty scan {scan_number}"
         assert_no_marker(departed)
@@ -197,7 +200,7 @@ def test_departed_person_leaves_no_marker(locked_scene):
 
 
 def test_returning_person_stays_lost(locked_scene):
-    locked_scene.scan(None)
+    locked_scene.scan()
 
     for scan_number in range(STANDING_SCANS):
         returned = locked_scene.scan(standing_position_mm())
@@ -213,3 +216,112 @@ def test_silent_stream_drops_marker(locked_scene):
 
     assert stale.status is TargetStatus.STALE
     assert_no_marker(stale)
+
+
+def walk_and_stop(scene):
+    walk = [scene.scan(walking_position_mm(number)) for number in range(1, WALK_SCANS + 1)]
+    stop_mm = walking_position_mm(WALK_SCANS)
+    return walk + [scene.scan(stop_mm) for _ in range(STANDING_SCANS)]
+
+
+def walk_and_leave(scene):
+    walk = [scene.scan(walking_position_mm(number)) for number in range(1, WALK_SCANS + 1)]
+    return [*walk, scene.scan(), scene.scan(standing_position_mm())]
+
+
+def meet_second_person(scene):
+    seen = [scene.scan(standing_position_mm()) for _ in range(STABLE_SCANS)]
+    # The people stand on both sides of the prediction, so either one can be the target.
+    return [*seen, scene.scan((PERSON_DISTANCE_MM, -250), (PERSON_DISTANCE_MM, 250))]
+
+
+def fall_silent(scene):
+    seen = scene.scan(standing_position_mm())
+    scene.now_ns += STALE_GAP_NS
+    return [seen, scene.session.current(), scene.scan(standing_position_mm())]
+
+
+def resume_after_silence(scene):
+    seen = scene.scan(standing_position_mm())
+    scene.now_ns += STALE_GAP_NS
+    return [seen, scene.scan(standing_position_mm())]
+
+
+def exceed_leg_limit(scene):
+    leg = ((0, 10), (20, -8), (40, -12), (60, -8), (80, 10))
+    points_mm = tuple((x + index * 1000, y) for index in range(257) for x, y in leg)
+    frame = ScanFrame(STREAM_ID, scene.sequence, scene.now_ns - CLOCK_ORIGIN_NS, points_mm)
+    with pytest.raises(ValueError, match="257 leg segments"):
+        scene.session.observe(frame)
+    return [scene.session.current()]
+
+
+def run_acquisition(scene, scenario):
+    """Return each observation. A candidate ID is random, so replace it by its first use."""
+    observations = [scene.session.acquire(STREAM_ID, ACQUISITION_ZONE)]
+    observations += [scene.scan(standing_position_mm()) for _ in range(STABLE_SCANS)]
+    observations.append(scene.session.confirm(observations[-1].candidate_id))
+    assert observations[-1].status is TargetStatus.LOCKED
+    observations += scenario(scene)
+
+    names = {None: None}
+    for observation in observations:
+        names.setdefault(observation.candidate_id, f"candidate-{len(names)}")
+    return [replace(seen, candidate_id=names[seen.candidate_id]) for seen in observations]
+
+
+@pytest.mark.parametrize("capacity", [1, 100])
+@pytest.mark.parametrize(
+    ("scenario", "final_status"),
+    [
+        (walk_and_stop, TargetStatus.LOCKED),
+        (walk_and_leave, TargetStatus.LOST),
+        (meet_second_person, TargetStatus.AMBIGUOUS),
+        (fall_silent, TargetStatus.STALE),
+        (resume_after_silence, TargetStatus.STALE),
+        (exceed_leg_limit, TargetStatus.LOST),
+    ],
+)
+def test_diagnostics_do_not_change_tracking(scenario, final_status, capacity):
+    recorder = DiagnosticRecorder(capacity=capacity)
+
+    without = run_acquisition(ParkedScene(), scenario)
+    with_diagnostics = run_acquisition(ParkedScene(recorder), scenario)
+
+    assert without[-1].status is final_status
+    assert with_diagnostics == without
+    assert 1 <= len(recorder.frames) <= capacity
+    assert recorder.latest.record_error is None
+
+
+def test_broken_diagnostics_keep_the_lock(monkeypatch):
+    def fail(*_):
+        raise ZeroDivisionError
+
+    without = run_acquisition(ParkedScene(), walk_and_stop)
+    for name in (
+        "detection.leg_pair_detector._describe_segments",
+        "tracking.stone_soup_tracker._describe_association",
+    ):
+        monkeypatch.setattr(f"nuuops_perception.{name}", fail)
+    recorder = DiagnosticRecorder()
+
+    assert run_acquisition(ParkedScene(recorder), walk_and_stop) == without
+    assert recorder.latest.record_error.startswith("ZeroDivisionError")
+
+
+def test_diagnostics_follow_the_walk():
+    recorder = DiagnosticRecorder()
+    scene = ParkedScene(recorder)
+    run_acquisition(scene, walk_and_stop)
+
+    assert [frame.sequence for frame in recorder.frames] == list(range(scene.sequence))
+    for scan_number, frame in enumerate(recorder.frames[STABLE_SCANS:][:WALK_SCANS], start=1):
+        truth_mm = walking_position_mm(scan_number)
+        association = frame.association
+        measured_mm = association.measurements[0].position_mm
+
+        assert math.dist(measured_mm, truth_mm) <= POSITION_TOLERANCE_MM
+        assert math.dist(association.filtered_position_mm, truth_mm) <= (
+            WALKING_POSITION_TOLERANCE_MM
+        )

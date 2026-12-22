@@ -5,8 +5,11 @@ import pytest
 from nuuops_perception.app.session_factory import create_session
 from nuuops_perception.detection.leg_pair_detector import LegPairDetector
 from nuuops_perception.model.acquisition_zone import AcquisitionZone
+from nuuops_perception.model.diagnostics.association_outcome import AssociationOutcome
+from nuuops_perception.model.diagnostics.scan_outcome import ScanOutcome
 from nuuops_perception.model.scan_frame import ScanFrame
 from nuuops_perception.model.target_status import TargetStatus
+from nuuops_perception.service.diagnostic_recorder import DiagnosticRecorder
 from nuuops_perception.service.perception_session import PerceptionSession
 from nuuops_perception.tracking.stone_soup_tracker import StoneSoupTracker
 
@@ -305,3 +308,177 @@ def test_invalid_stream_id_changes_nothing(harness, method, stream_id, error):
         getattr(harness.session, method)(*arguments)
 
     assert harness.session.current() == before
+
+
+@pytest.fixture
+def recorder(harness):
+    recorder = DiagnosticRecorder(timer_ns=lambda: harness.now_ns)
+    harness.session = create_session(clock_ns=lambda: harness.now_ns, diagnostics=recorder)
+    harness.session.acquire(STREAM, ZONE)
+    return recorder
+
+
+@pytest.fixture
+def faulty_recorder(harness, faulty):
+    recorder = DiagnosticRecorder(timer_ns=lambda: harness.now_ns)
+    harness.session = PerceptionSession(
+        detector=faulty,
+        tracker_factory=StoneSoupTracker,
+        clock_ns=lambda: harness.now_ns,
+        diagnostics=recorder,
+    )
+    harness.session.acquire(STREAM, ZONE)
+    return recorder
+
+
+def test_frame_explains_locked_scan(harness, recorder):
+    harness.lock()
+
+    observation = harness.session.observe(harness.frame(AHEAD), age_ns=3 * MS)
+
+    frame = recorder.latest
+    assert (frame.stream_id, frame.sequence) == (STREAM, harness.sequence)
+    assert (frame.elapsed_ns, frame.age_ns) == (harness.now_ns, 3 * MS)
+    assert frame.point_count == 10
+    assert frame.outcome is ScanOutcome.PROCESSED
+    assert frame.observation == observation
+    assert frame.detection.segment_count == 2
+    assert frame.association.outcome is AssociationOutcome.MATCHED
+    assert frame.association.filtered_position_mm == observation.position_mm
+    assert frame.association.filtered_velocity_mm_s == observation.velocity_mm_s
+    # The tracker receives the same candidate that the detector found.
+    assert frame.association.measurements[0].position_mm == frame.detection.pairings[0].midpoint_mm
+    assert frame.error is frame.record_error is None
+
+
+def test_first_sighting_has_no_association(harness, recorder):
+    harness.see(AHEAD)
+
+    assert recorder.latest.detection.pairing_count == 1
+    assert recorder.latest.association is None
+
+
+def test_loss_keeps_its_explanation(harness, recorder):
+    harness.lock()
+    harness.see()
+    # Ignored scans after the loss must not evict the scan that explains it.
+    for _ in range(200):
+        harness.see(AHEAD)
+
+    frame = recorder.latest
+    assert frame.observation.status is TargetStatus.LOST
+    assert frame.association.outcome is AssociationOutcome.NO_MATCH
+    assert frame.detection.segment_count == 0
+
+
+def test_frame_explains_ambiguity(harness, recorder):
+    harness.lock()
+    harness.see((2000, -100), (2000, 500))
+
+    frame = recorder.latest
+    assert frame.outcome is ScanOutcome.PROCESSED
+    assert frame.observation.status is TargetStatus.AMBIGUOUS
+    assert frame.association.outcome is AssociationOutcome.AMBIGUOUS
+
+
+@pytest.mark.parametrize(("stream_id", "sequence"), [(STREAM, 1), (STREAM + 1, 100)])
+def test_ignored_scan_has_no_results(harness, recorder, stream_id, sequence):
+    locked = harness.lock()
+
+    harness.session.observe(ScanFrame(stream_id, sequence, harness.now_ns + 1, person(AHEAD)))
+
+    frame = recorder.latest
+    assert (frame.stream_id, frame.sequence) == (stream_id, sequence)
+    assert frame.outcome is ScanOutcome.IGNORED
+    assert frame.observation == locked
+    assert frame.detection is frame.association is None
+
+
+@pytest.mark.parametrize(
+    ("after_ms", "age_ns"),
+    [
+        pytest.param(500, 0, id="silence"),
+        pytest.param(PERIOD_MS, 500 * MS, id="old-input"),
+    ],
+)
+def test_expired_scan_is_not_detected(harness, recorder, after_ms, age_ns):
+    harness.lock()
+
+    harness.session.observe(harness.frame(AHEAD, after_ms=after_ms), age_ns=age_ns)
+
+    frame = recorder.latest
+    assert frame.sequence == harness.sequence
+    assert frame.outcome is ScanOutcome.EXPIRED
+    assert frame.observation.status is TargetStatus.STALE
+    assert frame.detection is frame.association is None
+
+
+def test_scan_time_gap_is_expired(harness, recorder):
+    harness.lock()
+    frame = ScanFrame(STREAM, harness.sequence + 1, harness.now_ns + 500 * MS, person(AHEAD))
+
+    harness.session.observe(frame)
+
+    assert recorder.latest.outcome is ScanOutcome.EXPIRED
+    assert recorder.latest.detection is None
+
+
+def test_slow_scan_shows_duration(harness, faulty, faulty_recorder):
+    harness.lock()
+    faulty.delay_ns = 500 * MS
+
+    harness.see(AHEAD)
+
+    frame = faulty_recorder.latest
+    assert frame.outcome is ScanOutcome.EXPIRED
+    assert frame.processing_ns == 500 * MS
+
+
+def test_failed_scan_shows_error(harness, faulty, faulty_recorder):
+    harness.lock()
+    faulty.error = RuntimeError("detector broke")
+
+    with pytest.raises(RuntimeError, match="detector broke"):
+        harness.see(AHEAD)
+
+    frame = faulty_recorder.latest
+    assert frame.sequence == harness.sequence
+    assert frame.outcome is ScanOutcome.FAILED
+    assert frame.error == "RuntimeError: detector broke"
+    assert frame.observation.status is TargetStatus.LOST
+
+
+def test_invalid_age_is_not_recorded(harness, recorder):
+    with pytest.raises(ValueError, match="age_ns"):
+        harness.session.observe(harness.frame(AHEAD), age_ns=-1)
+
+    assert recorder.frames == ()
+
+
+def broken_timer_ns():
+    msg = "no timer"
+    raise OSError(msg)
+
+
+def test_broken_timer_keeps_target(harness):
+    recorder = DiagnosticRecorder(timer_ns=broken_timer_ns)
+    harness.session = create_session(clock_ns=lambda: harness.now_ns, diagnostics=recorder)
+    harness.session.acquire(STREAM, ZONE)
+
+    assert harness.lock().status is TargetStatus.LOCKED
+    assert harness.see(AHEAD).status is TargetStatus.LOCKED
+    assert recorder.latest.record_error == "OSError: no timer"
+
+
+def test_broken_timer_keeps_scan_error(harness, faulty):
+    harness.session = PerceptionSession(
+        detector=faulty,
+        tracker_factory=StoneSoupTracker,
+        clock_ns=lambda: harness.now_ns,
+        diagnostics=DiagnosticRecorder(timer_ns=broken_timer_ns),
+    )
+    harness.session.acquire(STREAM, ZONE)
+    faulty.error = RuntimeError("detector broke")
+
+    with pytest.raises(RuntimeError, match="detector broke"):
+        harness.see(AHEAD)

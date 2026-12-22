@@ -27,6 +27,30 @@ After the setup below, run the synthetic parked-tracking scenario with:
 uv run pytest tests/integration/test_parked_tracking.py --no-cov
 ```
 
+## Diagnostics
+
+Diagnostics are off by default. To see why a target was found, rejected or lost, give the
+session a recorder:
+
+```python
+from nuuops_perception.app.session_factory import create_session
+from nuuops_perception.service.diagnostic_recorder import DiagnosticRecorder
+
+recorder = DiagnosticRecorder(capacity=100)
+session = create_session(diagnostics=recorder)
+# After some calls to observe():
+frame = recorder.latest
+```
+
+Each `DiagnosticFrame` identifies its source scan and holds the segments, leg pairings,
+prediction, measurements, filtered state and processing time from the same detection and
+tracking pass. The recorder keeps the newest frames in memory and limits the entries in each
+one. Use one recorder per session, from the thread that owns the session.
+
+Frames are history, not evidence of a current target. Expiry during `current()` or `confirm()`
+adds no frame, so read the returned observation for the current status. After a target ends,
+scans are not recorded until the next `acquire()`.
+
 ## Development
 
 Use Python 3.13 and uv. From the repository root, run:

@@ -7,12 +7,14 @@ from uuid import uuid4
 
 from nuuops_perception.model.acquisition_zone import AcquisitionZone
 from nuuops_perception.model.ambiguous_match import AmbiguousMatch
+from nuuops_perception.model.diagnostics.scan_outcome import ScanOutcome
 from nuuops_perception.model.scan_frame import INT64_MAX, ScanFrame
 from nuuops_perception.model.target_observation import TargetObservation
 from nuuops_perception.model.target_status import TargetStatus
 from nuuops_perception.model.validation import check_int
 from nuuops_perception.port.person_detector import PersonDetector
 from nuuops_perception.port.target_tracker import TargetTracker
+from nuuops_perception.service.diagnostic_recorder import DiagnosticRecorder
 
 DEFAULT_STALE_TIMEOUT_NS = 500_000_000
 DEFAULT_STABLE_DURATION_NS = 200_000_000
@@ -39,6 +41,7 @@ class PerceptionSession:
         clock_ns: Callable[[], int] = monotonic_ns,
         stale_timeout_ns: int = DEFAULT_STALE_TIMEOUT_NS,
         stable_duration_ns: int = DEFAULT_STABLE_DURATION_NS,
+        diagnostics: DiagnosticRecorder | None = None,
     ) -> None:
         check_int("stale_timeout_ns", stale_timeout_ns, 1, INT64_MAX)
         check_int("stable_duration_ns", stable_duration_ns, 1, INT64_MAX)
@@ -48,6 +51,7 @@ class PerceptionSession:
         self._stable_duration_ns = stable_duration_ns
         self._detector = detector
         self._tracker_factory = tracker_factory
+        self._diagnostics = diagnostics
         self._observation = TargetObservation(TargetStatus.IDLE)
         self._stream_id: int | None = None
         self._zone: AcquisitionZone | None = None
@@ -84,25 +88,12 @@ class PerceptionSession:
         """
         check_int("age_ns", age_ns, 0, INT64_MAX)
 
-        self._expire()
-        if not self._accepts(frame):
-            return self._observation
-
-        last_elapsed_ns = self._last_elapsed_ns
-        self._last_frame = frame
-        self._last_elapsed_ns = frame.elapsed_ns
-        self._deadline_ns = self._clock_ns() - age_ns + self._stale_timeout_ns
-
-        # Scans delivered in a burst can hide a gap in the stream.
-        gap_ns = 0 if last_elapsed_ns is None else frame.elapsed_ns - last_elapsed_ns
-        if gap_ns >= self._stale_timeout_ns:
-            self._finish(TargetStatus.STALE)
-
-        self._expire()
-        if self._observation.status in _ACTIVE:
-            self._process(frame)
-            # Detection takes time, in which the scan can expire.
-            self._expire()
+        # Without an active target every scan is ignored. Recording those scans would evict the
+        # one that explains why the target ended.
+        if self._diagnostics is None or self._observation.status not in _ACTIVE:
+            self._observe(frame, age_ns)
+        else:
+            self._observe_recorded(frame, age_ns, self._diagnostics)
 
         return self._observation
 
@@ -146,6 +137,52 @@ class PerceptionSession:
             self._finish(TargetStatus.LOST)
 
         return self._observation
+
+    def _observe_recorded(
+        self, frame: ScanFrame, age_ns: int, diagnostics: DiagnosticRecorder
+    ) -> None:
+        diagnostics.begin_scan()
+        try:
+            outcome = self._observe(frame, age_ns)
+        except Exception as error:
+            diagnostics.finish_scan(
+                frame,
+                age_ns=age_ns,
+                outcome=ScanOutcome.FAILED,
+                observation=self._observation,
+                error=error,
+            )
+            raise
+        diagnostics.finish_scan(
+            frame, age_ns=age_ns, outcome=outcome, observation=self._observation
+        )
+
+    def _observe(self, frame: ScanFrame, age_ns: int) -> ScanOutcome:
+        self._expire()
+        if not self._accepts(frame):
+            if self._observation.status is TargetStatus.STALE:
+                return ScanOutcome.EXPIRED
+            return ScanOutcome.IGNORED
+
+        last_elapsed_ns = self._last_elapsed_ns
+        self._last_frame = frame
+        self._last_elapsed_ns = frame.elapsed_ns
+        self._deadline_ns = self._clock_ns() - age_ns + self._stale_timeout_ns
+
+        # Scans delivered in a burst can hide a gap in the stream.
+        gap_ns = 0 if last_elapsed_ns is None else frame.elapsed_ns - last_elapsed_ns
+        if gap_ns >= self._stale_timeout_ns:
+            self._finish(TargetStatus.STALE)
+
+        self._expire()
+        if self._observation.status in _ACTIVE:
+            self._process(frame)
+            # Detection takes time, in which the scan can expire.
+            self._expire()
+
+        if self._observation.status is TargetStatus.STALE:
+            return ScanOutcome.EXPIRED
+        return ScanOutcome.PROCESSED
 
     def _accepts(self, frame: ScanFrame) -> bool:
         if self._observation.status not in _ACTIVE or frame.stream_id != self._stream_id:

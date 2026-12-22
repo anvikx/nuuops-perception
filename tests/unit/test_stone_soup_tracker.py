@@ -7,6 +7,8 @@ import pytest
 from stonesoup.types.state import State
 
 from nuuops_perception.model.ambiguous_match import AmbiguousMatch
+from nuuops_perception.model.diagnostics.association_outcome import AssociationOutcome
+from nuuops_perception.model.diagnostics.measurement_verdict import MeasurementVerdict
 from nuuops_perception.tracking.stone_soup_tracker import StoneSoupTracker
 
 SCAN_NS = 100_000_000
@@ -133,3 +135,92 @@ def test_memory_does_not_grow():
     walk(tracker, 300, 300, 100.0, start_mm=30_000.0)
 
     assert live_states() - before < 50
+
+
+class AssociationProbe:
+    """Keep the diagnostic of the last association."""
+
+    def __init__(self):
+        self.association = None
+
+    def record_association(self, build):
+        self.association = build()
+
+
+def test_diagnoses_match():
+    probe = AssociationProbe()
+    tracker = StoneSoupTracker((0.0, 0.0), 0, probe)
+    velocity_mm_s = walk(tracker, 0, 20, 100.0)[1]
+
+    # One second-order step ahead: about 2000 mm plus 100 mm in 0.1 s.
+    position_mm, _ = tracker.advance(((2150.0, 0.0), (9000.0, 0.0)), 21 * SCAN_NS)
+
+    association = probe.association
+    assert association.outcome is AssociationOutcome.MATCHED
+    assert association.predicted_position_mm == pytest.approx((2100.0, 0.0), abs=20.0)
+    assert association.predicted_velocity_mm_s == pytest.approx(velocity_mm_s)
+    assert association.filtered_position_mm == position_mm
+    assert 2100.0 < position_mm[0] < 2150.0
+
+    near, far = association.measurements
+    assert near.position_mm == (2150.0, 0.0)
+    assert near.verdict is MeasurementVerdict.PLAUSIBLE
+    assert near.jump_mm == pytest.approx(50.0, abs=20.0)
+    assert 0.0 < near.gate_distance < 3.035
+    assert far.position_mm == (9000.0, 0.0)
+    assert far.verdict is MeasurementVerdict.OUTSIDE_GATE
+    assert far.jump_mm == pytest.approx(6900.0, abs=20.0)
+    assert far.gate_distance is None
+
+
+def test_diagnoses_jump_limit():
+    probe = AssociationProbe()
+    tracker = StoneSoupTracker((0.0, 0.0), 0, probe)
+
+    # After 200 ms the statistical gate is wide, so only the spatial limit rejects 600 mm.
+    assert tracker.advance(((600.0, 0.0),), 2 * SCAN_NS) is None
+
+    association = probe.association
+    assert association.outcome is AssociationOutcome.NO_MATCH
+    assert association.filtered_position_mm is None
+    assert association.filtered_velocity_mm_s is None
+    (measurement,) = association.measurements
+    assert measurement.verdict is MeasurementVerdict.JUMP_TOO_FAR
+    assert measurement.jump_mm == pytest.approx(600.0)
+
+
+def test_diagnoses_ambiguity():
+    probe = AssociationProbe()
+    tracker = StoneSoupTracker((0.0, 0.0), 0, probe)
+
+    with pytest.raises(AmbiguousMatch):
+        tracker.advance(((50.0, 0.0), (-50.0, 0.0)), SCAN_NS)
+
+    assert probe.association.outcome is AssociationOutcome.AMBIGUOUS
+    verdicts = [measurement.verdict for measurement in probe.association.measurements]
+    assert verdicts == [MeasurementVerdict.PLAUSIBLE] * 2
+    assert probe.association.filtered_position_mm is None
+
+
+def test_diagnoses_prediction_without_candidates():
+    probe = AssociationProbe()
+    tracker = StoneSoupTracker((300.0, -200.0), 0, probe)
+
+    assert tracker.advance((), SCAN_NS) is None
+
+    assert probe.association.outcome is AssociationOutcome.NO_MATCH
+    assert probe.association.predicted_position_mm == pytest.approx((300.0, -200.0))
+    assert probe.association.measurements == ()
+
+
+def test_measurement_diagnostics_are_bounded():
+    probe = AssociationProbe()
+    tracker = StoneSoupTracker((0.0, 0.0), 0, probe)
+    far = tuple((5000.0 + index, 0.0) for index in range(300))
+
+    assert tracker.advance((*far, (10.0, 0.0)), SCAN_NS) is not None
+
+    assert probe.association.measurement_count == 301
+    assert len(probe.association.measurements) == 256
+    # The match is last in the input. It must survive the cut.
+    assert probe.association.measurements[0].position_mm == (10.0, 0.0)

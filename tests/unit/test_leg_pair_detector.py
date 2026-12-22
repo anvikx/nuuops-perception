@@ -6,6 +6,8 @@ import random
 import pytest
 
 from nuuops_perception.detection.leg_pair_detector import LegPairDetector
+from nuuops_perception.model.diagnostics.pairing_verdict import PairingVerdict
+from nuuops_perception.model.diagnostics.segment_verdict import SegmentVerdict
 from nuuops_perception.model.scan_frame import ScanFrame
 
 LEG_OFFSETS = ((-40, 10), (-20, -8), (0, -12), (20, -8), (40, 10))
@@ -138,3 +140,119 @@ def test_too_many_legs_is_an_error():
 
     with pytest.raises(ValueError, match="257 leg segments"):
         detect(points)
+
+
+class DetectionProbe:
+    """Keep the diagnostic of one scan."""
+
+    def __init__(self):
+        self.detection = None
+
+    def record_detection(self, build):
+        self.detection = build()
+
+
+def diagnose(points):
+    probe = DetectionProbe()
+    frame = ScanFrame(stream_id=1, sequence=1, elapsed_ns=1, points_mm=tuple(points))
+    candidates = LegPairDetector(probe).detect(frame)
+    return candidates, probe.detection
+
+
+def test_diagnoses_accepted_leg():
+    _, detection = diagnose(make_leg(1000, 500))
+
+    (leg,) = detection.segments
+    assert leg.verdict is SegmentVerdict.LEG
+    assert leg.point_count == 5
+    assert (leg.start_mm, leg.end_mm) == ((960.0, 510.0), (1040.0, 510.0))
+    assert leg.width_mm == pytest.approx(80.0)
+    assert leg.depth_mm == pytest.approx(22.0)
+    assert leg.center_mm == pytest.approx((1000.0, 498.4))
+
+
+@pytest.mark.parametrize(
+    ("points", "verdict", "width_mm", "depth_mm"),
+    [
+        ([(0, 0), (60, 0)], SegmentVerdict.TOO_FEW_POINTS, None, None),
+        ([(x, x % 2) for x in range(201)], SegmentVerdict.TOO_MANY_POINTS, None, None),
+        ([(0, 0), (20, 10), (40, 0)], SegmentVerdict.TOO_NARROW, 40.0, None),
+        ([(0, 0), (60, 30), (120, 60), (180, 30), (240, 0)], SegmentVerdict.TOO_WIDE, 240.0, None),
+        ([(0, 0), (40, 5), (80, 0)], SegmentVerdict.TOO_FLAT, 80.0, 5.0),
+        ([(0, 0), (20, 35), (40, 69), (60, 35), (80, 0)], SegmentVerdict.TOO_DEEP, 80.0, 69.0),
+    ],
+)
+def test_diagnoses_rejected_segment(points, verdict, width_mm, depth_mm):
+    candidates, detection = diagnose(points)
+
+    (segment,) = detection.segments
+    assert candidates == ()
+    assert segment.verdict is verdict
+    assert segment.center_mm is None
+    assert segment.width_mm == (None if width_mm is None else pytest.approx(width_mm, abs=0.01))
+    assert segment.depth_mm == (None if depth_mm is None else pytest.approx(depth_mm, abs=0.01))
+
+
+def test_diagnoses_pairings():
+    points = make_leg(0, 0) + make_leg(300, 0) + make_leg(600, 0) + make_leg(690, 85)
+
+    candidates, detection = diagnose(points)
+
+    spacings = {
+        (pairing.first_mm[0], pairing.second_mm[0]): (pairing.verdict, round(pairing.spacing_mm))
+        for pairing in detection.pairings
+    }
+    assert spacings == {
+        (0.0, 300.0): (PairingVerdict.PAIRED, 300),
+        (300.0, 600.0): (PairingVerdict.PAIRED, 300),
+        (300.0, 690.0): (PairingVerdict.PAIRED, 399),
+        (600.0, 690.0): (PairingVerdict.PAIRED, 124),
+        (0.0, 600.0): (PairingVerdict.TOO_FAR, 600),
+        (0.0, 690.0): (PairingVerdict.TOO_FAR, 695),
+    }
+    midpoints = [pairing.midpoint_mm for pairing in detection.pairings if pairing.midpoint_mm]
+    assert sorted(midpoints) == list(candidates)
+
+
+def test_diagnoses_close_legs():
+    _, detection = diagnose(make_leg(0, 0) + make_leg(0, 85))
+
+    (pairing,) = detection.pairings
+    assert pairing.verdict is PairingVerdict.TOO_CLOSE
+    assert pairing.spacing_mm == pytest.approx(85.0)
+    assert pairing.midpoint_mm is None
+
+
+def test_diagnoses_empty_scan():
+    _, detection = diagnose([])
+
+    assert detection.segments == detection.pairings == ()
+    assert detection.segment_count == detection.pairing_count == 0
+
+
+def test_diagnostics_are_bounded_per_scan():
+    # 600 isolated points come first, so a plain cut would drop all the legs.
+    points = [(x * 1000, 9000) for x in range(600)]
+    points += [point for index in range(40) for point in make_leg(index * 200, 0)]
+
+    candidates, detection = diagnose(points)
+
+    assert detection.segment_count == 640
+    assert len(detection.segments) == 512
+    assert sum(item.verdict is SegmentVerdict.LEG for item in detection.segments) == 40
+    assert detection.pairing_count == 780
+    assert len(detection.pairings) == 256
+    # Legs 200 mm apart pair with the next two legs: 39 + 38 candidates.
+    assert len(candidates) == 77
+    assert sum(item.verdict is PairingVerdict.PAIRED for item in detection.pairings) == 77
+
+
+def test_diagnoses_scan_with_too_many_legs():
+    probe = DetectionProbe()
+    points = tuple(point for index in range(257) for point in make_leg(index * 1000, 0))
+
+    with pytest.raises(ValueError, match="257 leg segments"):
+        LegPairDetector(probe).detect(ScanFrame(1, 1, 1, points))
+
+    assert probe.detection.segment_count == 257
+    assert probe.detection.pairings == ()

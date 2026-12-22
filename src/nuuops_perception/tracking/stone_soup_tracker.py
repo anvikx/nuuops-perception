@@ -12,10 +12,17 @@ from stonesoup.models.transition.linear import (
 )
 from stonesoup.predictor.kalman import KalmanPredictor
 from stonesoup.types.detection import Detection
+from stonesoup.types.hypothesis import SingleHypothesis
+from stonesoup.types.multihypothesis import MultipleHypothesis
 from stonesoup.types.state import GaussianState
 from stonesoup.updater.kalman import KalmanUpdater
 
 from nuuops_perception.model.ambiguous_match import AmbiguousMatch
+from nuuops_perception.model.diagnostics.association_diagnostic import AssociationDiagnostic
+from nuuops_perception.model.diagnostics.association_outcome import AssociationOutcome
+from nuuops_perception.model.diagnostics.measurement_diagnostic import MeasurementDiagnostic
+from nuuops_perception.model.diagnostics.measurement_verdict import MeasurementVerdict
+from nuuops_perception.port.diagnostic_sink import DiagnosticSink
 
 MM_PER_M = 1000.0
 NS_PER_US = 1000
@@ -30,6 +37,8 @@ INITIAL_SPEED_SIGMA_M_PER_S = 1.5
 GATE_MAHALANOBIS = 3.035
 # The statistical gate grows with the time since the last measurement. This limit does not.
 MAX_JUMP_M = 0.5
+# Bounds the diagnostics of one scan.
+MAX_MEASUREMENT_DIAGNOSTICS = 256
 
 # State vector layout is [x, vx, y, vy].
 POSITION_INDICES = (0, 2)
@@ -59,6 +68,63 @@ def _distance_m(prediction: GaussianState, detection: Detection) -> float:
     return math.dist(tuple(predicted_m), tuple(detected_m))
 
 
+def _describe_measurement(
+    candidate_mm: tuple[float, float], jump_m: float, gate_distance: float | None
+) -> MeasurementDiagnostic:
+    verdict = MeasurementVerdict.PLAUSIBLE
+    if gate_distance is None:
+        verdict = MeasurementVerdict.OUTSIDE_GATE
+    elif jump_m > MAX_JUMP_M:
+        verdict = MeasurementVerdict.JUMP_TOO_FAR
+
+    return MeasurementDiagnostic(
+        position_mm=candidate_mm,
+        jump_mm=jump_m * MM_PER_M,
+        gate_distance=gate_distance,
+        verdict=verdict,
+    )
+
+
+def _describe_association(
+    candidates: list[tuple[tuple[float, float], Detection]],
+    hypotheses: MultipleHypothesis,
+    matches: list[SingleHypothesis],
+    filtered: tuple[tuple[float, float], tuple[float, float]] | None,
+) -> AssociationDiagnostic:
+    # The hypothesiser drops each detection outside the gate. The missed detection always stays,
+    # and all hypotheses of one scan have the same prediction.
+    prediction = hypotheses[0].prediction
+    gate_distances = {
+        id(hypothesis.measurement): float(hypothesis.distance)
+        for hypothesis in hypotheses
+        if hypothesis
+    }
+    matched_ids = {id(match.measurement) for match in matches}
+    matches_first = sorted(candidates, key=lambda candidate: id(candidate[1]) not in matched_ids)
+
+    outcome = AssociationOutcome.NO_MATCH
+    if len(matches) > 1:
+        outcome = AssociationOutcome.AMBIGUOUS
+    elif matches:
+        outcome = AssociationOutcome.MATCHED
+
+    position_mm, velocity_mm_s = (None, None) if filtered is None else filtered
+    return AssociationDiagnostic(
+        outcome=outcome,
+        predicted_position_mm=_pair_mm(prediction, POSITION_INDICES),
+        predicted_velocity_mm_s=_pair_mm(prediction, VELOCITY_INDICES),
+        measurements=tuple(
+            _describe_measurement(
+                candidate_mm, _distance_m(prediction, detection), gate_distances.get(id(detection))
+            )
+            for candidate_mm, detection in matches_first[:MAX_MEASUREMENT_DIAGNOSTICS]
+        ),
+        measurement_count=len(candidates),
+        filtered_position_mm=position_mm,
+        filtered_velocity_mm_s=velocity_mm_s,
+    )
+
+
 class StoneSoupTracker:
     """Track one target from its first position, without a state history.
 
@@ -70,7 +136,12 @@ class StoneSoupTracker:
         ValueError: The position is not finite.
     """
 
-    def __init__(self, position_mm: tuple[float, float], elapsed_ns: int) -> None:
+    def __init__(
+        self,
+        position_mm: tuple[float, float],
+        elapsed_ns: int,
+        diagnostics: DiagnosticSink | None = None,
+    ) -> None:
         x_m, y_m = _to_metres(position_mm)
         position_variance = MEASUREMENT_SIGMA_M**2
         speed_variance = INITIAL_SPEED_SIGMA_M_PER_S**2
@@ -100,6 +171,7 @@ class StoneSoupTracker:
             timestamp=_to_timestamp(elapsed_ns),
         )
         self._elapsed_ns = elapsed_ns
+        self._diagnostics = diagnostics
 
     def advance(
         self, candidates_mm: tuple[tuple[float, float], ...], elapsed_ns: int
@@ -136,16 +208,25 @@ class StoneSoupTracker:
             if hypothesis
             and _distance_m(hypothesis.prediction, hypothesis.measurement) <= MAX_JUMP_M
         ]
+        filtered = None
+        if len(matches) == 1:
+            posterior = self._updater.update(matches[0])
+            # A plain state drops the links to the hypothesis and to earlier states.
+            self._estimate = GaussianState(
+                posterior.state_vector, posterior.covar, timestamp=timestamp
+            )
+            filtered = (
+                _pair_mm(self._estimate, POSITION_INDICES),
+                _pair_mm(self._estimate, VELOCITY_INDICES),
+            )
+
+        if self._diagnostics is not None:
+            self._diagnostics.record_association(
+                lambda: _describe_association(
+                    list(zip(candidates_mm, detections, strict=True)), hypotheses, matches, filtered
+                )
+            )
         if len(matches) > 1:
             msg = f"{len(matches)} candidates are inside the gate"
             raise AmbiguousMatch(msg)
-        if not matches:
-            return None
-
-        posterior = self._updater.update(matches[0])
-        # A plain state drops the links to the hypothesis and to earlier states.
-        self._estimate = GaussianState(posterior.state_vector, posterior.covar, timestamp=timestamp)
-        return (
-            _pair_mm(self._estimate, POSITION_INDICES),
-            _pair_mm(self._estimate, VELOCITY_INDICES),
-        )
+        return filtered
