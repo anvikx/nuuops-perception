@@ -1,0 +1,10 @@
+.agent/
+.venv/
+__pycache__/
+.coverage
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.import_linter_cache/
+/dist/
+/.env

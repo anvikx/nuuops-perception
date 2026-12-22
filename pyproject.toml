@@ -1,0 +1,78 @@
+[project]
+name = "nuuops-perception"
+version = "0.1.0"
+description = "LiDAR perception for NuuOps"
+readme = "README.md"
+requires-python = ">=3.13,<3.14"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+dependencies = []
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = ["ruff==0.16.9", "mypy==2.3.1", "import-linter", "pytest", "pytest-cov", "pre-commit"]
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.format]
+quote-style = "double"
+docstring-code-format = true
+
+[tool.ruff.lint]
+preview = true
+explicit-preview-rules = true
+select = [
+    "E", "W", "F", "I", "N", "UP", "B", "A", "C4", "PIE", "SIM", "RET",
+    "C90", "PL", "PLR1702", "FBT", "ANN", "ARG", "SLF", "TID", "DTZ",
+    "T20", "ERA", "BLE", "TRY", "EM", "PTH", "S", "PT", "RUF",
+]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.pylint]
+max-args = 6
+max-branches = 10
+max-returns = 6
+max-statements = 40
+max-nested-blocks = 3
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "PLR2004", "ANN", "SLF001"]
+"tools/**" = ["T20"]
+
+[tool.mypy]
+python_version = "3.13"
+strict = true
+warn_unreachable = true
+disallow_any_explicit = true
+mypy_path = "src"
+packages = ["nuuops_perception"]
+
+[tool.importlinter]
+root_package = "nuuops_perception"
+
+[[tool.importlinter.contracts]]
+name = "Perception models are independent of services"
+type = "layers"
+layers = ["nuuops_perception.service", "nuuops_perception.model"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers --cov=nuuops_perception --cov-report=term-missing --cov-fail-under=85"
+
+[tool.coverage.run]
+branch = true
+source = ["src/nuuops_perception"]
+
+[tool.nuuops-structure]
+max-function-name = 29
