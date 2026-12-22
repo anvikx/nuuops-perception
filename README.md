@@ -1,8 +1,31 @@
 # nuuops-perception
 
-Python project for LiDAR perception in NuuOps. This repository contains the package
-structure and development tools. The first milestone is tracking one walking person
-while Nuusku stays parked. The Java backend owns robot communication and motion.
+Python project for LiDAR perception in NuuOps. The first milestone is tracking one walking
+person while Nuusku stays parked. The current core is synthetic-only. It has no robot
+communication or motion, which the Java backend owns.
+
+It pairs leg-shaped segments in 2D (XY) scans and tracks one operator-confirmed candidate
+with Stone Soup. Detection is geometric only, so furniture with a similar shape can give a
+false positive. The thresholds are experimental and not verified on robot data.
+
+`create_session()` in `app/session_factory.py` wires a `PerceptionSession` to the leg detector
+and the tracker. The caller drives its lifecycle:
+
+1. `acquire(stream_id, zone)` drops any target and starts a new search in the zone.
+2. `observe(frame)` processes each scan.
+3. `confirm(candidate_id)` locks the proposal that the operator accepted.
+4. `current()` applies expiry and returns the latest observation. The session has no timer,
+   so call it while no scans arrive.
+5. `cancel()` drops the target.
+
+The caller must call `interrupt(stream_id)` when a scan stream is interrupted. After `LOST`,
+`AMBIGUOUS` or `STALE`, only `acquire()` starts a new search. The session is not thread safe.
+
+After the setup below, run the synthetic parked-tracking scenario with:
+
+```sh
+uv run pytest tests/integration/test_parked_tracking.py --no-cov
+```
 
 ## Development
 

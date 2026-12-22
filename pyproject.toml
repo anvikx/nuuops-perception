@@ -6,7 +6,10 @@ readme = "README.md"
 requires-python = ">=3.13,<3.14"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
-dependencies = []
+dependencies = [
+    "numpy>=2.5.5",
+    "stonesoup>=1.9.1,<2",
+]
 
 [build-system]
 requires = ["uv_build>=0.13,<0.14"]
@@ -58,13 +61,22 @@ disallow_any_explicit = true
 mypy_path = "src"
 packages = ["nuuops_perception"]
 
+[[tool.mypy.overrides]]
+module = ["stonesoup.*"]
+ignore_missing_imports = true
+
 [tool.importlinter]
 root_package = "nuuops_perception"
 
 [[tool.importlinter.contracts]]
-name = "Perception models are independent of services"
+name = "App wires independent services and adapters that depend on ports and models"
 type = "layers"
-layers = ["nuuops_perception.service", "nuuops_perception.model"]
+layers = [
+    "nuuops_perception.app",
+    "nuuops_perception.service | nuuops_perception.detection | nuuops_perception.tracking",
+    "nuuops_perception.port",
+    "nuuops_perception.model",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,0 +1,248 @@
+"""Acquisition and target lock lifecycle for a parked robot."""
+
+from collections.abc import Callable
+from math import dist
+from time import monotonic_ns
+from uuid import uuid4
+
+from nuuops_perception.model.acquisition_zone import AcquisitionZone
+from nuuops_perception.model.ambiguous_match import AmbiguousMatch
+from nuuops_perception.model.scan_frame import INT64_MAX, ScanFrame
+from nuuops_perception.model.target_observation import TargetObservation
+from nuuops_perception.model.target_status import TargetStatus
+from nuuops_perception.model.validation import check_int
+from nuuops_perception.port.person_detector import PersonDetector
+from nuuops_perception.port.target_tracker import TargetTracker
+
+DEFAULT_STALE_TIMEOUT_NS = 500_000_000
+DEFAULT_STABLE_DURATION_NS = 200_000_000
+MIN_STABLE_FRAMES = 3
+# A proposal that drifts farther than this from where it first appeared is not stable.
+STABLE_RADIUS_MM = 150.0
+
+_PENDING = (TargetStatus.ACQUIRING, TargetStatus.AWAITING_CONFIRMATION)
+_ACTIVE = (*_PENDING, TargetStatus.LOCKED)
+
+
+class PerceptionSession:
+    """Track at most one operator-confirmed target. Not thread safe: one owner calls it.
+
+    Every method returns the observation that is valid after the call. After LOST, AMBIGUOUS
+    or STALE, only acquire() starts a new acquisition.
+    """
+
+    def __init__(
+        self,
+        *,
+        detector: PersonDetector,
+        tracker_factory: Callable[[tuple[float, float], int], TargetTracker],
+        clock_ns: Callable[[], int] = monotonic_ns,
+        stale_timeout_ns: int = DEFAULT_STALE_TIMEOUT_NS,
+        stable_duration_ns: int = DEFAULT_STABLE_DURATION_NS,
+    ) -> None:
+        check_int("stale_timeout_ns", stale_timeout_ns, 1, INT64_MAX)
+        check_int("stable_duration_ns", stable_duration_ns, 1, INT64_MAX)
+
+        self._clock_ns = clock_ns
+        self._stale_timeout_ns = stale_timeout_ns
+        self._stable_duration_ns = stable_duration_ns
+        self._detector = detector
+        self._tracker_factory = tracker_factory
+        self._observation = TargetObservation(TargetStatus.IDLE)
+        self._stream_id: int | None = None
+        self._zone: AcquisitionZone | None = None
+        self._deadline_ns = 0
+        # Outlives an acquisition, so a new one cannot accept an older scan of the stream.
+        self._last_frame: ScanFrame | None = None
+        self._last_elapsed_ns: int | None = None
+        self._tracker: TargetTracker | None = None
+        self._clear_target()
+
+    def acquire(self, stream_id: int, zone: AcquisitionZone) -> TargetObservation:
+        """Drop any target and look for a new one in the zone.
+
+        Raises:
+            TypeError: stream_id is not an int.
+            ValueError: stream_id is out of range.
+        """
+        check_int("stream_id", stream_id, 0, INT64_MAX)
+        self._finish(TargetStatus.ACQUIRING)
+        self._stream_id = stream_id
+        self._zone = zone
+        self._deadline_ns = self._clock_ns() + self._stale_timeout_ns
+        self._last_elapsed_ns = None
+
+        return self._observation
+
+    def observe(self, frame: ScanFrame, *, age_ns: int = 0) -> TargetObservation:
+        """Process a scan that is age_ns old. Ignore other streams and out-of-order scans.
+
+        Raises:
+            TypeError: age_ns is not an int.
+            ValueError: age_ns is out of range.
+            Exception: Detection or tracking failed. The target is LOST.
+        """
+        check_int("age_ns", age_ns, 0, INT64_MAX)
+
+        self._expire()
+        if not self._accepts(frame):
+            return self._observation
+
+        last_elapsed_ns = self._last_elapsed_ns
+        self._last_frame = frame
+        self._last_elapsed_ns = frame.elapsed_ns
+        self._deadline_ns = self._clock_ns() - age_ns + self._stale_timeout_ns
+
+        # Scans delivered in a burst can hide a gap in the stream.
+        gap_ns = 0 if last_elapsed_ns is None else frame.elapsed_ns - last_elapsed_ns
+        if gap_ns >= self._stale_timeout_ns:
+            self._finish(TargetStatus.STALE)
+
+        self._expire()
+        if self._observation.status in _ACTIVE:
+            self._process(frame)
+            # Detection takes time, in which the scan can expire.
+            self._expire()
+
+        return self._observation
+
+    def confirm(self, candidate_id: str) -> TargetObservation:
+        """Lock the pending proposal. A wrong or expired candidate_id locks nothing."""
+        self._expire()
+        pending = self._observation
+        if (
+            pending.status is TargetStatus.AWAITING_CONFIRMATION
+            and pending.candidate_id == candidate_id
+        ):
+            self._observation = TargetObservation(
+                TargetStatus.LOCKED,
+                stream_id=pending.stream_id,
+                sequence=pending.sequence,
+                candidate_id=candidate_id,
+                position_mm=pending.position_mm,
+                velocity_mm_s=self._velocity_mm_s,
+            )
+
+        return self._observation
+
+    def current(self) -> TargetObservation:
+        self._expire()
+        return self._observation
+
+    def cancel(self) -> TargetObservation:
+        self._finish(TargetStatus.IDLE)
+        return self._observation
+
+    def interrupt(self, stream_id: int) -> TargetObservation:
+        """Clear the target if the interrupted stream is the one in use.
+
+        Raises:
+            TypeError: stream_id is not an int.
+            ValueError: stream_id is out of range.
+        """
+        check_int("stream_id", stream_id, 0, INT64_MAX)
+        self._expire()
+        if stream_id == self._stream_id and self._observation.status in _ACTIVE:
+            self._finish(TargetStatus.LOST)
+
+        return self._observation
+
+    def _accepts(self, frame: ScanFrame) -> bool:
+        if self._observation.status not in _ACTIVE or frame.stream_id != self._stream_id:
+            return False
+
+        previous = self._last_frame
+        if previous is None or previous.stream_id != frame.stream_id:
+            return True
+
+        return frame.sequence > previous.sequence and frame.elapsed_ns > previous.elapsed_ns
+
+    def _process(self, frame: ScanFrame) -> None:
+        try:
+            candidates_mm = self._detector.detect(frame)
+            if self._observation.status in _PENDING:
+                self._propose(frame, candidates_mm)
+            else:
+                self._follow(frame, candidates_mm)
+        except AmbiguousMatch:
+            self._finish(TargetStatus.AMBIGUOUS)
+        except Exception:
+            self._finish(TargetStatus.LOST)
+            raise
+
+    def _propose(self, frame: ScanFrame, candidates_mm: tuple[tuple[float, float], ...]) -> None:
+        zone = self._zone
+        in_zone = tuple(
+            candidate_mm
+            for candidate_mm in candidates_mm
+            if zone is not None and zone.contains(candidate_mm)
+        )
+        if len(in_zone) != 1:
+            self._finish(TargetStatus.ACQUIRING)
+            return
+
+        position_mm = in_zone[0]
+        if not self._extend_proposal(frame, position_mm):
+            self._finish(TargetStatus.ACQUIRING)
+            self._tracker = self._tracker_factory(position_mm, frame.elapsed_ns)
+            self._anchor_mm = position_mm
+            self._first_elapsed_ns = frame.elapsed_ns
+            self._frame_count = 1
+            return
+
+        stable_ns = frame.elapsed_ns - self._first_elapsed_ns
+        if self._frame_count < MIN_STABLE_FRAMES or stable_ns < self._stable_duration_ns:
+            return
+
+        self._observation = TargetObservation(
+            TargetStatus.AWAITING_CONFIRMATION,
+            stream_id=frame.stream_id,
+            sequence=frame.sequence,
+            candidate_id=self._observation.candidate_id or uuid4().hex,
+            position_mm=position_mm,
+        )
+
+    def _extend_proposal(self, frame: ScanFrame, position_mm: tuple[float, float]) -> bool:
+        if self._tracker is None or dist(position_mm, self._anchor_mm) > STABLE_RADIUS_MM:
+            return False
+
+        match = self._tracker.advance((position_mm,), frame.elapsed_ns)
+        if match is None:
+            return False
+
+        self._velocity_mm_s = match[1]
+        self._frame_count += 1
+        return True
+
+    def _follow(self, frame: ScanFrame, candidates_mm: tuple[tuple[float, float], ...]) -> None:
+        match = None
+        if self._tracker is not None:
+            match = self._tracker.advance(candidates_mm, frame.elapsed_ns)
+        if match is None:
+            self._finish(TargetStatus.LOST)
+            return
+
+        position_mm, velocity_mm_s = match
+        self._observation = TargetObservation(
+            TargetStatus.LOCKED,
+            stream_id=frame.stream_id,
+            sequence=frame.sequence,
+            candidate_id=self._observation.candidate_id,
+            position_mm=position_mm,
+            velocity_mm_s=velocity_mm_s,
+        )
+
+    def _expire(self) -> None:
+        if self._observation.status in _ACTIVE and self._clock_ns() >= self._deadline_ns:
+            self._finish(TargetStatus.STALE)
+
+    def _finish(self, status: TargetStatus) -> None:
+        self._clear_target()
+        self._observation = TargetObservation(status)
+
+    def _clear_target(self) -> None:
+        self._tracker = None
+        self._anchor_mm = (0.0, 0.0)
+        self._velocity_mm_s = (0.0, 0.0)
+        self._first_elapsed_ns = 0
+        self._frame_count = 0
