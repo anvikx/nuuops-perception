@@ -11,12 +11,34 @@ false positive. The thresholds are experimental and not verified on robot data.
 `create_session()` in `app/session_factory.py` wires a `PerceptionSession` to the leg detector
 and the tracker. The caller drives its lifecycle:
 
-1. `acquire(stream_id, zone)` drops any target and starts a new search in the zone.
+1. `acquire(stream_id, zone)` drops any target and starts a new search in the zone. Keep the
+   zone empty for the first 3 seconds, while the session learns the static surroundings.
+   The person steps in after that.
 2. `observe(frame)` processes each scan.
 3. `confirm(candidate_id)` locks the proposal that the operator accepted.
 4. `current()` applies expiry and returns the latest observation. The session has no timer,
    so call it while no scans arrive.
 5. `cancel()` drops the target.
+
+`AWAITING_CONFIRMATION` and `LOCKED` tell what the position is based on. `MEASURED` means that
+the processed scan shows the target. `PREDICTED` means that it does not: the position is
+calculated from earlier scans, and `measurement_age_ns` is the scan time since the last match.
+A predicted proposal cannot be confirmed.
+
+`create_session()` accepts these limits in nanoseconds:
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `background_duration_ns` | 3 s | Learning time after each `acquire()`. 0 turns it off. |
+| `stable_duration_ns` | 200 ms | Time that a candidate must be stable before a proposal. |
+| `miss_tolerance_ns` | 500 ms | Longest time without a match. 0 ends the target at the first miss. |
+| `stale_timeout_ns` | 500 ms | Longest age of the newest accepted scan. |
+
+A person who stands in the zone while the session learns becomes background and is not
+proposed. The background applies to the search only. After the lock, leg-shaped
+furniture close to the person can still cause `AMBIGUOUS`. In the synthetic scene this occurs
+closer than about 0.7 m. Two people can count as one when the scan shows only three of their
+legs.
 
 The caller must call `interrupt(stream_id)` when a scan stream is interrupted. After `LOST`,
 `AMBIGUOUS` or `STALE`, only `acquire()` starts a new search. The session is not thread safe.

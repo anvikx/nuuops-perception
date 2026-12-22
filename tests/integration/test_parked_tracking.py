@@ -41,6 +41,8 @@ WALK_SCANS = 20
 SETTLING_SCANS = 10
 STANDING_SCANS = 20
 STABLE_SCANS = 3
+LEARNING_SCANS = 10
+MISSED_SCANS = 4
 
 # A scanner sees only the near side of each leg, so an estimate can be one radius short.
 POSITION_TOLERANCE_MM = 100
@@ -92,11 +94,16 @@ def scan_points_mm(people_mm, wall_distance_mm):
 class ParkedScene:
     """A session, its fake monotonic clock and the scan stream that feeds it."""
 
-    def __init__(self, diagnostics=None):
+    def __init__(self, diagnostics=None, *, background_duration_ns=0, miss_tolerance_ns=0):
         self.now_ns = CLOCK_ORIGIN_NS
         self.sequence = 0
         self.points_mm = None
-        self.session = create_session(clock_ns=lambda: self.now_ns, diagnostics=diagnostics)
+        self.session = create_session(
+            clock_ns=lambda: self.now_ns,
+            diagnostics=diagnostics,
+            background_duration_ns=background_duration_ns,
+            miss_tolerance_ns=miss_tolerance_ns,
+        )
 
     def scan(self, *people_mm):
         wall_distance_mm = WALL_DISTANCE_MM + WALL_JITTER_MM * (self.sequence % 2)
@@ -216,6 +223,37 @@ def test_silent_stream_drops_marker(locked_scene):
 
     assert stale.status is TargetStatus.STALE
     assert_no_marker(stale)
+
+
+def test_person_enters_furnished_room():
+    # The furniture has the same shape as a person and stands in the acquisition zone. It is
+    # 0.65 m from the person, because closer furniture makes the locked person ambiguous.
+    furniture_mm = (PERSON_DISTANCE_MM + 100, -350)
+    scene = ParkedScene(
+        background_duration_ns=LEARNING_SCANS * SCAN_PERIOD_NS,
+        miss_tolerance_ns=MISSED_SCANS * SCAN_PERIOD_NS,
+    )
+    scene.session.acquire(STREAM_ID, ACQUISITION_ZONE)
+    for _ in range(2 * LEARNING_SCANS):
+        assert scene.scan(furniture_mm).status is TargetStatus.ACQUIRING
+
+    entry_mm = (PERSON_DISTANCE_MM, 300)
+    for _ in range(STABLE_SCANS):
+        candidate = scene.scan(furniture_mm, entry_mm)
+    assert candidate.status is TargetStatus.AWAITING_CONFIRMATION
+    assert math.dist(candidate.position_mm, entry_mm) <= POSITION_TOLERANCE_MM
+    scene.session.confirm(candidate.candidate_id)
+
+    # The person walks away from the furniture and is hidden for some scans.
+    hidden = range(8, 8 + MISSED_SCANS)
+    for scan_number in range(1, WALK_SCANS + 1):
+        truth_mm = (PERSON_DISTANCE_MM, entry_mm[1] + 40 * scan_number)
+        people_mm = () if scan_number in hidden else (truth_mm,)
+        walking = scene.scan(furniture_mm, *people_mm)
+
+        assert walking.status is TargetStatus.LOCKED, f"walking scan {scan_number}"
+        assert (walking.measurement_age_ns > 0) is (scan_number in hidden)
+        assert math.dist(walking.position_mm, truth_mm) <= WALKING_POSITION_TOLERANCE_MM
 
 
 def walk_and_stop(scene):

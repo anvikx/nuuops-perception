@@ -14,9 +14,10 @@ class DiagnosticFrame:
 
     stream_id, sequence and elapsed_ns identify the source scan. The scan points are not kept.
     observation is the state after this scan, and can expire later.
-    detection is None when detection did not run or did not finish.
-    association is None when no candidate was compared with a prediction, for example at the
-    first sighting of a candidate or when the acquisition zone has none or several.
+    detection is None when detection did not run or did not finish. It does not run while the
+    background is learned. During the later search it describes the scan without background.
+    association is None when the scan was not compared with a prediction, for example at the
+    first sighting of a candidate or when the acquisition zone has several.
     processing_ns includes the time to build the diagnostics. It is None when the timer failed.
     error describes the exception that ended the scan. record_error describes a failure of
     the diagnostics alone, which did not affect tracking.

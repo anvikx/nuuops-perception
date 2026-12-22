@@ -30,7 +30,7 @@ def make_pair(x, y, angle=0.0):
 
 def detect(points):
     frame = ScanFrame(stream_id=1, sequence=1, elapsed_ns=1, points_mm=tuple(points))
-    return LegPairDetector().detect(frame)
+    return tuple(candidate.position_mm for candidate in LegPairDetector().detect(frame))
 
 
 def assert_midpoints(actual, expected):
@@ -74,6 +74,17 @@ def test_keeps_every_pair_of_a_shared_leg():
     points = make_leg(0, 0) + make_leg(300, 0) + make_leg(600, 0)
 
     assert_midpoints(detect(points), [(150, CENTRE_BIAS_Y), (450, CENTRE_BIAS_Y)])
+
+
+def test_pairs_identify_their_legs():
+    # The row A B C D has the pairs AB, BC and CD. Only neighbours in the row share a leg.
+    points = [point for x in (0, 300, 600, 900) for point in make_leg(x, 0)]
+    frame = ScanFrame(stream_id=1, sequence=1, elapsed_ns=1, points_mm=tuple(points))
+
+    first, bridge, last = (set(found.leg_ids) for found in LegPairDetector().detect(frame))
+
+    assert len(first & bridge) == len(bridge & last) == 1
+    assert not first & last
 
 
 def test_keeps_pairs_with_equal_midpoint():
@@ -155,7 +166,7 @@ class DetectionProbe:
 def diagnose(points):
     probe = DetectionProbe()
     frame = ScanFrame(stream_id=1, sequence=1, elapsed_ns=1, points_mm=tuple(points))
-    candidates = LegPairDetector(probe).detect(frame)
+    candidates = tuple(candidate.position_mm for candidate in LegPairDetector(probe).detect(frame))
     return candidates, probe.detection
 
 

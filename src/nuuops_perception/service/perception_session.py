@@ -1,6 +1,7 @@
 """Acquisition and target lock lifecycle for a parked robot."""
 
 from collections.abc import Callable
+from dataclasses import replace
 from math import dist
 from time import monotonic_ns
 from uuid import uuid4
@@ -8,6 +9,8 @@ from uuid import uuid4
 from nuuops_perception.model.acquisition_zone import AcquisitionZone
 from nuuops_perception.model.ambiguous_match import AmbiguousMatch
 from nuuops_perception.model.diagnostics.scan_outcome import ScanOutcome
+from nuuops_perception.model.person_candidate import PersonCandidate, are_one_object
+from nuuops_perception.model.position_source import PositionSource
 from nuuops_perception.model.scan_frame import INT64_MAX, ScanFrame
 from nuuops_perception.model.target_observation import TargetObservation
 from nuuops_perception.model.target_status import TargetStatus
@@ -15,9 +18,12 @@ from nuuops_perception.model.validation import check_int
 from nuuops_perception.port.person_detector import PersonDetector
 from nuuops_perception.port.target_tracker import TargetTracker
 from nuuops_perception.service.diagnostic_recorder import DiagnosticRecorder
+from nuuops_perception.service.scan_background import ScanBackground
 
 DEFAULT_STALE_TIMEOUT_NS = 500_000_000
 DEFAULT_STABLE_DURATION_NS = 200_000_000
+DEFAULT_MISS_TOLERANCE_NS = 500_000_000
+DEFAULT_BACKGROUND_DURATION_NS = 3_000_000_000
 MIN_STABLE_FRAMES = 3
 # A proposal that drifts farther than this from where it first appeared is not stable.
 STABLE_RADIUS_MM = 150.0
@@ -31,9 +37,17 @@ class PerceptionSession:
 
     Every method returns the observation that is valid after the call. After LOST, AMBIGUOUS
     or STALE, only acquire() starts a new acquisition.
+
+    All durations except stale_timeout_ns are scan time. For background_duration_ns after
+    acquire(), the session learns the static surroundings and proposes nothing. The acquisition
+    zone must be empty in that time. The background applies to the search only, so it cannot
+    hide a locked person who stops.
+
+    A target without a matching scan is PREDICTED for at most miss_tolerance_ns.
     """
 
-    def __init__(
+    # The composition root gives each dependency and limit by keyword.
+    def __init__(  # noqa: PLR0913
         self,
         *,
         detector: PersonDetector,
@@ -41,14 +55,20 @@ class PerceptionSession:
         clock_ns: Callable[[], int] = monotonic_ns,
         stale_timeout_ns: int = DEFAULT_STALE_TIMEOUT_NS,
         stable_duration_ns: int = DEFAULT_STABLE_DURATION_NS,
+        miss_tolerance_ns: int = DEFAULT_MISS_TOLERANCE_NS,
+        background_duration_ns: int = DEFAULT_BACKGROUND_DURATION_NS,
         diagnostics: DiagnosticRecorder | None = None,
     ) -> None:
         check_int("stale_timeout_ns", stale_timeout_ns, 1, INT64_MAX)
         check_int("stable_duration_ns", stable_duration_ns, 1, INT64_MAX)
+        check_int("miss_tolerance_ns", miss_tolerance_ns, 0, INT64_MAX)
+        check_int("background_duration_ns", background_duration_ns, 0, INT64_MAX)
 
         self._clock_ns = clock_ns
         self._stale_timeout_ns = stale_timeout_ns
         self._stable_duration_ns = stable_duration_ns
+        self._miss_tolerance_ns = miss_tolerance_ns
+        self._background_duration_ns = background_duration_ns
         self._detector = detector
         self._tracker_factory = tracker_factory
         self._diagnostics = diagnostics
@@ -59,6 +79,7 @@ class PerceptionSession:
         # Outlives an acquisition, so a new one cannot accept an older scan of the stream.
         self._last_frame: ScanFrame | None = None
         self._last_elapsed_ns: int | None = None
+        self._background = ScanBackground(background_duration_ns)
         self._tracker: TargetTracker | None = None
         self._clear_target()
 
@@ -75,6 +96,7 @@ class PerceptionSession:
         self._zone = zone
         self._deadline_ns = self._clock_ns() + self._stale_timeout_ns
         self._last_elapsed_ns = None
+        self._background = ScanBackground(self._background_duration_ns)
 
         return self._observation
 
@@ -98,20 +120,19 @@ class PerceptionSession:
         return self._observation
 
     def confirm(self, candidate_id: str) -> TargetObservation:
-        """Lock the pending proposal. A wrong or expired candidate_id locks nothing."""
+        """Lock the pending proposal. A wrong or expired candidate_id locks nothing.
+
+        A PREDICTED proposal is not locked, because the last scan did not show the person.
+        """
         self._expire()
         pending = self._observation
         if (
             pending.status is TargetStatus.AWAITING_CONFIRMATION
             and pending.candidate_id == candidate_id
+            and pending.position_source is PositionSource.MEASURED
         ):
-            self._observation = TargetObservation(
-                TargetStatus.LOCKED,
-                stream_id=pending.stream_id,
-                sequence=pending.sequence,
-                candidate_id=candidate_id,
-                position_mm=pending.position_mm,
-                velocity_mm_s=self._velocity_mm_s,
+            self._observation = replace(
+                pending, status=TargetStatus.LOCKED, velocity_mm_s=self._velocity_mm_s
             )
 
         return self._observation
@@ -196,77 +217,114 @@ class PerceptionSession:
 
     def _process(self, frame: ScanFrame) -> None:
         try:
-            candidates_mm = self._detector.detect(frame)
             if self._observation.status in _PENDING:
-                self._propose(frame, candidates_mm)
+                self._search(frame)
             else:
-                self._follow(frame, candidates_mm)
+                self._follow(frame, self._detector.detect(frame))
         except AmbiguousMatch:
             self._finish(TargetStatus.AMBIGUOUS)
         except Exception:
             self._finish(TargetStatus.LOST)
             raise
 
-    def _propose(self, frame: ScanFrame, candidates_mm: tuple[tuple[float, float], ...]) -> None:
+    def _search(self, frame: ScanFrame) -> None:
         zone = self._zone
+        foreground = self._background.extract_foreground(frame)
+        if zone is None or foreground is None:
+            return
+
+        candidates = self._detector.detect(foreground)
         in_zone = tuple(
-            candidate_mm
-            for candidate_mm in candidates_mm
-            if zone is not None and zone.contains(candidate_mm)
+            candidate for candidate in candidates if zone.contains(candidate.position_mm)
         )
-        if len(in_zone) != 1:
+        if in_zone and not are_one_object(in_zone, candidates):
             self._finish(TargetStatus.ACQUIRING)
             return
 
-        position_mm = in_zone[0]
-        if not self._extend_proposal(frame, position_mm):
-            self._finish(TargetStatus.ACQUIRING)
-            self._tracker = self._tracker_factory(position_mm, frame.elapsed_ns)
-            self._anchor_mm = position_mm
-            self._first_elapsed_ns = frame.elapsed_ns
-            self._frame_count = 1
+        if self._extend_proposal(frame, in_zone):
+            self._propose(frame)
             return
 
-        stable_ns = frame.elapsed_ns - self._first_elapsed_ns
+        self._finish(TargetStatus.ACQUIRING)
+        if in_zone:
+            nearest = min(in_zone, key=lambda seen: dist(seen.position_mm, zone.center_mm))
+            self._start_proposal(frame, nearest.position_mm)
+
+    def _start_proposal(self, frame: ScanFrame, position_mm: tuple[float, float]) -> None:
+        self._tracker = self._tracker_factory(position_mm, frame.elapsed_ns)
+        self._anchor_mm = position_mm
+        self._position_mm = position_mm
+        self._first_elapsed_ns = frame.elapsed_ns
+        self._matched_elapsed_ns = frame.elapsed_ns
+        self._frame_count = 1
+
+    def _extend_proposal(self, frame: ScanFrame, in_zone: tuple[PersonCandidate, ...]) -> bool:
+        """Return whether the scan agrees with the proposal or is a tolerated miss."""
+        near = tuple(
+            candidate for candidate in in_zone if self._is_near_anchor(candidate.position_mm)
+        )
+        if not self._advance(frame, near):
+            return False
+
+        if self._matched_elapsed_ns == frame.elapsed_ns:
+            self._frame_count += 1
+            return True
+        # A candidate elsewhere in the zone contradicts the proposal. An empty zone does not.
+        return not in_zone and self._is_near_anchor(self._position_mm)
+
+    def _is_near_anchor(self, position_mm: tuple[float, float]) -> bool:
+        return dist(position_mm, self._anchor_mm) <= STABLE_RADIUS_MM
+
+    def _propose(self, frame: ScanFrame) -> None:
+        # Only the time between sightings counts, so misses do not make a candidate stable.
+        stable_ns = self._matched_elapsed_ns - self._first_elapsed_ns
         if self._frame_count < MIN_STABLE_FRAMES or stable_ns < self._stable_duration_ns:
             return
 
-        self._observation = TargetObservation(
-            TargetStatus.AWAITING_CONFIRMATION,
-            stream_id=frame.stream_id,
-            sequence=frame.sequence,
-            candidate_id=self._observation.candidate_id or uuid4().hex,
-            position_mm=position_mm,
-        )
+        candidate_id = self._observation.candidate_id or uuid4().hex
+        self._show(frame, TargetStatus.AWAITING_CONFIRMATION, candidate_id, None)
 
-    def _extend_proposal(self, frame: ScanFrame, position_mm: tuple[float, float]) -> bool:
-        if self._tracker is None or dist(position_mm, self._anchor_mm) > STABLE_RADIUS_MM:
-            return False
-
-        match = self._tracker.advance((position_mm,), frame.elapsed_ns)
-        if match is None:
-            return False
-
-        self._velocity_mm_s = match[1]
-        self._frame_count += 1
-        return True
-
-    def _follow(self, frame: ScanFrame, candidates_mm: tuple[tuple[float, float], ...]) -> None:
-        match = None
-        if self._tracker is not None:
-            match = self._tracker.advance(candidates_mm, frame.elapsed_ns)
-        if match is None:
+    def _follow(self, frame: ScanFrame, candidates: tuple[PersonCandidate, ...]) -> None:
+        candidate_id = self._observation.candidate_id
+        if candidate_id is None or not self._advance(frame, candidates):
             self._finish(TargetStatus.LOST)
             return
 
-        position_mm, velocity_mm_s = match
+        self._show(frame, TargetStatus.LOCKED, candidate_id, self._velocity_mm_s)
+
+    def _advance(self, frame: ScanFrame, candidates: tuple[PersonCandidate, ...]) -> bool:
+        """Update the target from the scan, or predict it. False when it is missed for too long."""
+        if self._tracker is None:
+            return False
+
+        match = self._tracker.advance(candidates, frame.elapsed_ns)
+        if match is not None:
+            self._matched_elapsed_ns = frame.elapsed_ns
+        elif frame.elapsed_ns - self._matched_elapsed_ns > self._miss_tolerance_ns:
+            return False
+        else:
+            match = self._tracker.predict(frame.elapsed_ns)
+
+        self._position_mm, self._velocity_mm_s = match
+        return True
+
+    def _show(
+        self,
+        frame: ScanFrame,
+        status: TargetStatus,
+        candidate_id: str,
+        velocity_mm_s: tuple[float, float] | None,
+    ) -> None:
+        age_ns = frame.elapsed_ns - self._matched_elapsed_ns
         self._observation = TargetObservation(
-            TargetStatus.LOCKED,
+            status,
             stream_id=frame.stream_id,
             sequence=frame.sequence,
-            candidate_id=self._observation.candidate_id,
-            position_mm=position_mm,
+            candidate_id=candidate_id,
+            position_mm=self._position_mm,
             velocity_mm_s=velocity_mm_s,
+            position_source=PositionSource.PREDICTED if age_ns else PositionSource.MEASURED,
+            measurement_age_ns=age_ns,
         )
 
     def _expire(self) -> None:
@@ -280,6 +338,8 @@ class PerceptionSession:
     def _clear_target(self) -> None:
         self._tracker = None
         self._anchor_mm = (0.0, 0.0)
+        self._position_mm = (0.0, 0.0)
         self._velocity_mm_s = (0.0, 0.0)
         self._first_elapsed_ns = 0
+        self._matched_elapsed_ns = 0
         self._frame_count = 0

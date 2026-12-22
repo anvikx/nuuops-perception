@@ -7,6 +7,7 @@ from nuuops_perception.detection.leg_pair_detector import LegPairDetector
 from nuuops_perception.model.acquisition_zone import AcquisitionZone
 from nuuops_perception.model.diagnostics.association_outcome import AssociationOutcome
 from nuuops_perception.model.diagnostics.scan_outcome import ScanOutcome
+from nuuops_perception.model.position_source import PositionSource
 from nuuops_perception.model.scan_frame import ScanFrame
 from nuuops_perception.model.target_status import TargetStatus
 from nuuops_perception.service.diagnostic_recorder import DiagnosticRecorder
@@ -20,6 +21,9 @@ LEG_OFFSETS_MM = ((-40, 10), (-20, -8), (0, -12), (20, -8), (40, 10))
 LEG_SEPARATION_MM = 240
 ZONE = AcquisitionZone(center_mm=(2000.0, 0.0), radius_mm=600.0)
 AHEAD = (2000, 0)
+TOLERANCE_MS = 300
+# The old rules: search from the first scan, and end the target at the first miss.
+IMMEDIATE = {"background_duration_ns": 0, "miss_tolerance_ns": 0}
 
 
 def person(center):
@@ -47,7 +51,7 @@ class Harness:
     def __init__(self):
         self.now_ns = 0
         self.sequence = 0
-        self.session = create_session(clock_ns=lambda: self.now_ns)
+        self.session = create_session(clock_ns=lambda: self.now_ns, **IMMEDIATE)
         self.session.acquire(STREAM, ZONE)
 
     def frame(self, *people, after_ms=PERIOD_MS):
@@ -80,6 +84,7 @@ def faulty(harness):
         detector=detector,
         tracker_factory=StoneSoupTracker,
         clock_ns=lambda: harness.now_ns,
+        **IMMEDIATE,
     )
     harness.session.acquire(STREAM, ZONE)
     return detector
@@ -313,7 +318,9 @@ def test_invalid_stream_id_changes_nothing(harness, method, stream_id, error):
 @pytest.fixture
 def recorder(harness):
     recorder = DiagnosticRecorder(timer_ns=lambda: harness.now_ns)
-    harness.session = create_session(clock_ns=lambda: harness.now_ns, diagnostics=recorder)
+    harness.session = create_session(
+        clock_ns=lambda: harness.now_ns, diagnostics=recorder, **IMMEDIATE
+    )
     harness.session.acquire(STREAM, ZONE)
     return recorder
 
@@ -326,6 +333,7 @@ def faulty_recorder(harness, faulty):
         tracker_factory=StoneSoupTracker,
         clock_ns=lambda: harness.now_ns,
         diagnostics=recorder,
+        **IMMEDIATE,
     )
     harness.session.acquire(STREAM, ZONE)
     return recorder
@@ -462,7 +470,9 @@ def broken_timer_ns():
 
 def test_broken_timer_keeps_target(harness):
     recorder = DiagnosticRecorder(timer_ns=broken_timer_ns)
-    harness.session = create_session(clock_ns=lambda: harness.now_ns, diagnostics=recorder)
+    harness.session = create_session(
+        clock_ns=lambda: harness.now_ns, diagnostics=recorder, **IMMEDIATE
+    )
     harness.session.acquire(STREAM, ZONE)
 
     assert harness.lock().status is TargetStatus.LOCKED
@@ -476,9 +486,292 @@ def test_broken_timer_keeps_scan_error(harness, faulty):
         tracker_factory=StoneSoupTracker,
         clock_ns=lambda: harness.now_ns,
         diagnostics=DiagnosticRecorder(timer_ns=broken_timer_ns),
+        **IMMEDIATE,
     )
     harness.session.acquire(STREAM, ZONE)
     faulty.error = RuntimeError("detector broke")
 
     with pytest.raises(RuntimeError, match="detector broke"):
         harness.see(AHEAD)
+
+
+@pytest.mark.parametrize("field", ["miss_tolerance_ns", "background_duration_ns"])
+@pytest.mark.parametrize(
+    ("value", "error"), [(-1, ValueError), (2**63, ValueError), (0.5, TypeError)]
+)
+def test_rejects_invalid_limit(field, value, error):
+    with pytest.raises(error, match=field):
+        create_session(**{field: value})
+
+
+@pytest.fixture
+def tolerant(harness):
+    """A harness whose target survives misses for TOLERANCE_MS."""
+    harness.session = create_session(
+        clock_ns=lambda: harness.now_ns,
+        background_duration_ns=0,
+        miss_tolerance_ns=TOLERANCE_MS * MS,
+    )
+    harness.session.acquire(STREAM, ZONE)
+    return harness
+
+
+def test_lock_is_predicted_until_tolerance(tolerant):
+    locked = tolerant.lock()
+    assert (locked.position_source, locked.measurement_age_ns) == (PositionSource.MEASURED, 0)
+
+    missed = [tolerant.see() for _ in range(3)]
+
+    # A miss that is exactly as old as the tolerance is still tolerated.
+    assert [seen.measurement_age_ns for seen in missed] == [100 * MS, 200 * MS, 300 * MS]
+    for seen in missed:
+        assert seen.status is TargetStatus.LOCKED
+        assert seen.position_source is PositionSource.PREDICTED
+        assert seen.candidate_id == locked.candidate_id
+    assert missed[-1].sequence == tolerant.sequence
+    assert tolerant.see().status is TargetStatus.LOST
+    assert tolerant.see(AHEAD).status is TargetStatus.LOST
+
+
+def test_measured_match_restarts_tolerance(tolerant):
+    tolerant.lock()
+
+    for _ in range(3):
+        tolerant.see()
+        tolerant.see()
+        found = tolerant.see(AHEAD)
+
+        assert found.status is TargetStatus.LOCKED
+        assert (found.position_source, found.measurement_age_ns) == (PositionSource.MEASURED, 0)
+
+
+def test_prediction_follows_the_walk(tolerant):
+    tolerant.lock()
+    for x in range(2050, 2550, 50):
+        tolerant.see((x, 0))
+
+    missed = [tolerant.see() for _ in range(2)]
+    found = tolerant.see((2650, 0))
+
+    assert missed[1].position_mm == pytest.approx((2600, 0), abs=50)
+    assert found.position_source is PositionSource.MEASURED
+
+
+def test_far_person_does_not_take_lock(tolerant):
+    tolerant.lock()
+
+    seen = [tolerant.see((3000, 0)) for _ in range(4)]
+
+    assert [observation.status for observation in seen] == [TargetStatus.LOCKED] * 3 + [
+        TargetStatus.LOST
+    ]
+    assert seen[2].position_mm == pytest.approx(AHEAD, abs=50)
+
+
+def test_ambiguity_ends_predicted_lock(tolerant):
+    tolerant.lock()
+    tolerant.see()
+
+    assert tolerant.see((2000, -100), (2000, 500)).status is TargetStatus.AMBIGUOUS
+
+
+def test_silence_ends_predicted_lock(tolerant):
+    tolerant.lock()
+    tolerant.see()
+
+    tolerant.now_ns += 500 * MS
+
+    assert tolerant.session.current().status is TargetStatus.STALE
+
+
+def test_proposal_survives_short_miss(tolerant):
+    proposed = tolerant.propose()
+    assert (proposed.position_source, proposed.measurement_age_ns) == (PositionSource.MEASURED, 0)
+
+    missed = tolerant.see()
+
+    assert missed.status is TargetStatus.AWAITING_CONFIRMATION
+    assert missed.candidate_id == proposed.candidate_id
+    assert missed.position_source is PositionSource.PREDICTED
+    assert missed.measurement_age_ns == 100 * MS
+
+
+def test_predicted_proposal_is_not_locked(tolerant):
+    candidate_id = tolerant.propose().candidate_id
+    missed = tolerant.see()
+
+    assert tolerant.session.confirm(candidate_id) == missed
+
+    tolerant.see(AHEAD)
+    assert tolerant.session.confirm(candidate_id).status is TargetStatus.LOCKED
+
+
+def test_proposal_ends_after_tolerance(tolerant):
+    candidate_id = tolerant.propose().candidate_id
+
+    statuses = [tolerant.see().status for _ in range(4)]
+
+    assert statuses == [TargetStatus.AWAITING_CONFIRMATION] * 3 + [TargetStatus.ACQUIRING]
+    assert tolerant.propose().candidate_id != candidate_id
+
+
+def test_misses_are_not_stable_evidence(tolerant):
+    tolerant.see(AHEAD)
+    tolerant.see()
+    second = tolerant.see(AHEAD)
+
+    # Two sightings in 300 ms are long enough but too few.
+    assert second.status is TargetStatus.ACQUIRING
+    assert tolerant.see(AHEAD).status is TargetStatus.AWAITING_CONFIRMATION
+
+
+def test_miss_adds_no_stable_time(tolerant):
+    for _ in range(3):
+        tolerant.see(AHEAD, after_ms=50)
+
+    # The scan is 250 ms after the first sighting, but the sightings cover only 100 ms.
+    assert tolerant.see(after_ms=150).status is TargetStatus.ACQUIRING
+
+
+def test_jump_near_anchor_resets_proposal(tolerant):
+    for y in (0, *range(0, -141, -10), *[-140] * 10):
+        proposed = tolerant.see((2000, y))
+    assert proposed.status is TargetStatus.AWAITING_CONFIRMATION
+
+    # Both places are near the anchor, but one person cannot move 280 mm in one scan.
+    assert tolerant.see((2000, 140)).status is TargetStatus.ACQUIRING
+
+
+@pytest.mark.parametrize(
+    "people", [((2300, 0),), ((2000, -400), (2000, 400))], ids=["elsewhere", "second-person"]
+)
+def test_conflict_resets_proposal(tolerant, people):
+    tolerant.propose()
+
+    assert tolerant.see(*people).status is TargetStatus.ACQUIRING
+
+
+def test_moving_prediction_is_not_stable(tolerant):
+    # The person moves at 500 mm/s. After two misses the prediction is out of the stable radius.
+    for x in (1900, 1950, 2000):
+        proposed = tolerant.see((x, 0))
+    assert proposed.status is TargetStatus.AWAITING_CONFIRMATION
+
+    tolerant.see()
+
+    assert tolerant.see().status is TargetStatus.ACQUIRING
+
+
+def legs(*centers):
+    return tuple((x + dx, y + dy) for x, y in centers for dx, dy in LEG_OFFSETS_MM)
+
+
+# Three legs, each two of them a valid pair, as one piece of furniture or a person beside a post.
+THREE_LEGS = legs((2000, -120), (2000, 120), (2200, 0))
+
+
+def see_points(harness, points_mm):
+    harness.now_ns += PERIOD_MS * MS
+    harness.sequence += 1
+    return harness.session.observe(ScanFrame(STREAM, harness.sequence, harness.now_ns, points_mm))
+
+
+def test_shared_legs_are_one_target(harness):
+    for _ in range(3):
+        proposed = see_points(harness, THREE_LEGS)
+    assert proposed.status is TargetStatus.AWAITING_CONFIRMATION
+    # Of the three pairs, the one nearest to the zone centre is proposed.
+    assert proposed.position_mm == pytest.approx((2000, 0), abs=30)
+    harness.session.confirm(proposed.candidate_id)
+
+    for _ in range(5):
+        observation = see_points(harness, THREE_LEGS)
+
+    assert observation.status is TargetStatus.LOCKED
+    assert observation.position_mm == pytest.approx(proposed.position_mm, abs=20)
+
+
+def test_person_at_zone_edge_is_a_conflict(harness):
+    # The second person is outside the zone. The pair between the two people is inside it.
+    for _ in range(5):
+        observation = harness.see((2000, 0), (2000, 610))
+
+    assert observation.status is TargetStatus.ACQUIRING
+
+
+@pytest.fixture
+def learning(harness):
+    """A harness that learns the background for one second after acquire()."""
+    harness.session = create_session(
+        clock_ns=lambda: harness.now_ns, background_duration_ns=1000 * MS, miss_tolerance_ns=0
+    )
+    harness.session.acquire(STREAM, ZONE)
+    return harness
+
+
+def test_static_pair_is_never_proposed(learning):
+    statuses = {learning.see(AHEAD).status for _ in range(100)}
+
+    assert statuses == {TargetStatus.ACQUIRING}
+
+
+def test_person_is_proposed_after_learning(learning):
+    chair = (2300, -350)
+    for _ in range(10):
+        assert learning.see(chair).status is TargetStatus.ACQUIRING
+
+    seen = [learning.see(chair, (1900, 200)) for _ in range(3)]
+
+    assert seen[-1].status is TargetStatus.AWAITING_CONFIRMATION
+    assert seen[-1].position_mm == pytest.approx((1900, 200), abs=20)
+
+
+def test_locked_person_can_stop_anywhere(learning):
+    # The background must not hide a confirmed person who stops where furniture was seen.
+    for _ in range(10):
+        learning.see((2000, 500))
+    for _ in range(3):
+        proposed = learning.see(AHEAD)
+    learning.session.confirm(proposed.candidate_id)
+
+    for y in range(50, 501, 50):
+        learning.see((2000, y))
+    for _ in range(20):
+        observation = learning.see((2000, 500))
+
+    assert observation.status is TargetStatus.LOCKED
+    assert observation.position_mm == pytest.approx((2000, 500), abs=30)
+
+
+def test_new_acquisition_learns_again(learning):
+    for _ in range(10):
+        learning.see(AHEAD)
+    learning.session.acquire(STREAM, ZONE)
+
+    # The furniture is gone, so the place is free for a person.
+    for _ in range(10):
+        learning.see()
+    for _ in range(3):
+        observation = learning.see(AHEAD)
+
+    assert observation.status is TargetStatus.AWAITING_CONFIRMATION
+
+
+def test_silence_while_learning_is_stale(learning):
+    learning.see()
+    learning.now_ns += 500 * MS
+
+    assert learning.session.current().status is TargetStatus.STALE
+
+
+def test_default_learns_three_seconds(harness):
+    harness.session = create_session(clock_ns=lambda: harness.now_ns)
+    harness.session.acquire(STREAM, ZONE)
+    for _ in range(30):
+        harness.see()
+
+    assert [harness.see(AHEAD).status for _ in range(3)][-1] is TargetStatus.AWAITING_CONFIRMATION
+    harness.session.confirm(harness.session.current().candidate_id)
+    assert [harness.see().status for _ in range(6)] == [TargetStatus.LOCKED] * 5 + [
+        TargetStatus.LOST
+    ]

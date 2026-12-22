@@ -8,6 +8,7 @@ from nuuops_perception.model.diagnostics.pairing_diagnostic import PairingDiagno
 from nuuops_perception.model.diagnostics.pairing_verdict import PairingVerdict
 from nuuops_perception.model.diagnostics.segment_diagnostic import SegmentDiagnostic
 from nuuops_perception.model.diagnostics.segment_verdict import SegmentVerdict
+from nuuops_perception.model.person_candidate import PersonCandidate
 from nuuops_perception.model.scan_frame import ScanFrame
 from nuuops_perception.port.diagnostic_sink import DiagnosticSink
 
@@ -134,8 +135,8 @@ class LegPairDetector:
     def __init__(self, diagnostics: DiagnosticSink | None = None) -> None:
         self._diagnostics = diagnostics
 
-    def detect(self, frame: ScanFrame) -> tuple[tuple[float, float], ...]:
-        """Return the midpoint of each plausible leg pair in map millimetres, sorted by x then y.
+    def detect(self, frame: ScanFrame) -> tuple[PersonCandidate, ...]:
+        """Return each plausible leg pair, sorted by the x then y of its midpoint.
 
         A leg can be part of more than one pair. All such pairs are returned, so the caller can
         see the ambiguity. A single leg, or two legs that merge into one segment, gives no
@@ -188,4 +189,8 @@ class LegPairDetector:
 
         midpoints = (legs[left[paired]] + legs[right[paired]]) / 2
 
-        return tuple(sorted((float(x), float(y)) for x, y in midpoints))
+        candidates = [
+            PersonCandidate(_to_pair(midpoint), (int(first), int(second)))
+            for midpoint, first, second in zip(midpoints, left[paired], right[paired], strict=True)
+        ]
+        return tuple(sorted(candidates, key=lambda candidate: candidate.position_mm))

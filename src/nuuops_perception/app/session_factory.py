@@ -7,6 +7,8 @@ from time import monotonic_ns
 from nuuops_perception.detection.leg_pair_detector import LegPairDetector
 from nuuops_perception.service.diagnostic_recorder import DiagnosticRecorder
 from nuuops_perception.service.perception_session import (
+    DEFAULT_BACKGROUND_DURATION_NS,
+    DEFAULT_MISS_TOLERANCE_NS,
     DEFAULT_STABLE_DURATION_NS,
     DEFAULT_STALE_TIMEOUT_NS,
     PerceptionSession,
@@ -19,6 +21,8 @@ def create_session(
     clock_ns: Callable[[], int] = monotonic_ns,
     stale_timeout_ns: int = DEFAULT_STALE_TIMEOUT_NS,
     stable_duration_ns: int = DEFAULT_STABLE_DURATION_NS,
+    miss_tolerance_ns: int = DEFAULT_MISS_TOLERANCE_NS,
+    background_duration_ns: int = DEFAULT_BACKGROUND_DURATION_NS,
     diagnostics: DiagnosticRecorder | None = None,
 ) -> PerceptionSession:
     """Create a session with geometric leg detection and Stone Soup tracking.
@@ -31,5 +35,7 @@ def create_session(
         clock_ns=clock_ns,
         stale_timeout_ns=stale_timeout_ns,
         stable_duration_ns=stable_duration_ns,
+        miss_tolerance_ns=miss_tolerance_ns,
+        background_duration_ns=background_duration_ns,
         diagnostics=diagnostics,
     )

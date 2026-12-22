@@ -6,6 +6,7 @@ from dataclasses import FrozenInstanceError
 import pytest
 
 from nuuops_perception.model.acquisition_zone import AcquisitionZone
+from nuuops_perception.model.position_source import PositionSource
 from nuuops_perception.model.target_observation import TargetObservation
 from nuuops_perception.model.target_status import TargetStatus
 
@@ -20,6 +21,8 @@ def make_fields(status):
         "sequence": 2,
         "candidate_id": "candidate-1",
         "position_mm": (1000.0, -500.0),
+        "position_source": PositionSource.MEASURED,
+        "measurement_age_ns": 0,
     }
     if status is TargetStatus.LOCKED:
         fields["velocity_mm_s"] = (0.0, 250.0)
@@ -98,7 +101,13 @@ def test_shown_target_requires_field(status, missing):
 @pytest.mark.parametrize("status", HIDDEN)
 @pytest.mark.parametrize(
     ("name", "value"),
-    [("candidate_id", "c"), ("position_mm", (0.0, 0.0)), ("velocity_mm_s", (0.0, 0.0))],
+    [
+        ("candidate_id", "c"),
+        ("position_mm", (0.0, 0.0)),
+        ("velocity_mm_s", (0.0, 0.0)),
+        ("position_source", PositionSource.MEASURED),
+        ("measurement_age_ns", 0),
+    ],
 )
 def test_hidden_target_forbids_field(status, name, value):
     with pytest.raises(ValueError, match=f"forbids {name}"):
@@ -124,12 +133,27 @@ def test_candidate_forbids_velocity():
         ("position_mm", [0.0, 0.0], TypeError),
         ("position_mm", (math.inf, 0.0), ValueError),
         ("velocity_mm_s", (0.0, math.nan), ValueError),
+        ("position_source", "MEASURED", TypeError),
+        ("measurement_age_ns", 0.0, TypeError),
+        ("measurement_age_ns", -1, ValueError),
     ],
 )
 def test_rejects_invalid_value(name, value, error):
     fields = make_fields(TargetStatus.LOCKED) | {name: value}
 
     with pytest.raises(error, match=name):
+        TargetObservation(**fields)
+
+
+@pytest.mark.parametrize("status", SHOWN)
+@pytest.mark.parametrize(
+    ("source", "age_ns"), [(PositionSource.MEASURED, 1), (PositionSource.PREDICTED, 0)]
+)
+def test_source_agrees_with_age(status, source, age_ns):
+    # A prediction with age 0 would look like a fresh measurement.
+    fields = make_fields(status) | {"position_source": source, "measurement_age_ns": age_ns}
+
+    with pytest.raises(ValueError, match="measurement_age_ns"):
         TargetObservation(**fields)
 
 
