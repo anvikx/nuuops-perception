@@ -1,0 +1,165 @@
+// Contract between the NuuOps backend (Java, client) and nuuops-perception
+// (Python, server). This file is the only source of the schema. The backend
+// keeps a pinned copy and checks its SHA-256 against this file.
+//
+// Units are in the field names: millimetres in the map frame, nanoseconds,
+// millimetres per second. A singular scalar field outside a oneof has explicit
+// presence, because a missing value and a zero are different facts.
+//
+// Compatibility: add only fields that an older peer can ignore. Never reuse a
+// released field number, enum value or deleted name.
+
+syntax = "proto3";
+
+package nuuops.perception.v1;
+
+option java_multiple_files = true;
+option java_outer_classname = "PerceptionProto";
+option java_package = "com.unfinitas.nuuops.perception.grpc.v1";
+
+service Perception {
+  // One call is one acquisition attempt for one robot and one scan stream.
+  // The first client event is AcquireTarget. A terminal observation ends the
+  // call, and a new attempt needs a new call.
+  rpc Track(stream ClientEvent) returns (stream ServerEvent);
+}
+
+message ClientEvent {
+  // Starts at 1 and increases within the call. Gaps are valid.
+  optional int64 request_id = 1;
+
+  oneof payload {
+    AcquireTarget acquire = 2;
+    ScanFrame scan = 3;
+    ConfirmTarget confirm = 4;
+    CancelTracking cancel = 5;
+    StreamInterrupted interrupted = 6;
+  }
+}
+
+message AcquireTarget {
+  // Circular zone in which the server searches for one person.
+  PositionMm center = 1;
+  optional double radius_mm = 2;
+  optional string robot_id = 3;
+
+  // Label that correlates client and server logs. Frames do not repeat it.
+  optional int64 stream_id = 4;
+
+  // Longest age of the newest accepted scan before the target is STALE.
+  optional int64 stale_timeout_ns = 5;
+
+  // Longest stream time without a measured match before the target is LOST.
+  // Zero ends the target at the first scan without a match.
+  optional int64 miss_tolerance_ns = 6;
+}
+
+message ScanFrame {
+  // The server accepts a scan only when sequence and elapsed_ns both increase.
+  optional int64 sequence = 1;
+
+  // Monotonic time since the first scan of the client scan stream.
+  optional int64 elapsed_ns = 2;
+
+  // Time on the client clock from the arrival of the scan to its send.
+  optional int64 age_at_send_ns = 3;
+
+  // Laser returns in beam order. A missing return has no entry, so the index
+  // is not a bearing. An empty list is a valid scan.
+  repeated ScanPointMm points = 4;
+}
+
+message ScanPointMm {
+  optional sint32 x_mm = 1;
+  optional sint32 y_mm = 2;
+}
+
+message PositionMm {
+  optional double x_mm = 1;
+  optional double y_mm = 2;
+}
+
+message VelocityMmS {
+  optional double x_mm_s = 1;
+  optional double y_mm_s = 2;
+}
+
+message ConfirmTarget {
+  optional string candidate_id = 1;
+}
+
+// The call identifies the acquisition, so the message has no field.
+message CancelTracking {}
+
+message StreamInterrupted {
+  optional ScanInterruptReason reason = 1;
+}
+
+message ServerEvent {
+  // Request that this event answers. Absent on an event that no request
+  // caused (a policy expiry or a freshness expiry during silence).
+  optional int64 request_id = 1;
+  TargetObservation observation = 2;
+}
+
+message TargetObservation {
+  optional TargetStatus status = 1;
+
+  // Sequence of the processed scan that this observation is based on.
+  optional int64 source_sequence = 2;
+
+  // Only AWAITING_CONFIRMATION and LOCKED carry a candidate and a position.
+  optional string candidate_id = 3;
+  PositionMm position = 4;
+
+  // Only LOCKED carries a velocity.
+  VelocityMmS velocity = 5;
+
+  // Server processing time of the scan, without network time.
+  optional int64 processing_ns = 6;
+
+  // Present only on an IDLE that a server policy limit caused.
+  optional PolicyExpiry policy_expiry = 7;
+
+  // The status is the same for a measured and a predicted position, so the
+  // client must read this field.
+  optional PositionSource position_source = 8;
+
+  // Stream time between the processed scan and the scan of the last measured
+  // match. Zero for MEASURED, more than zero for PREDICTED.
+  optional int64 measurement_age_ns = 9;
+}
+
+enum TargetStatus {
+  TARGET_STATUS_UNSPECIFIED = 0;
+  TARGET_STATUS_IDLE = 1;
+  TARGET_STATUS_ACQUIRING = 2;
+  TARGET_STATUS_AWAITING_CONFIRMATION = 3;
+  TARGET_STATUS_LOCKED = 4;
+  TARGET_STATUS_LOST = 5;
+  TARGET_STATUS_AMBIGUOUS = 6;
+  TARGET_STATUS_STALE = 7;
+}
+
+enum ScanInterruptReason {
+  SCAN_INTERRUPT_REASON_UNSPECIFIED = 0;
+  SCAN_INTERRUPT_REASON_SOURCE_LOST = 1;
+  SCAN_INTERRUPT_REASON_NO_NEW_SCAN = 2;
+}
+
+enum PolicyExpiry {
+  POLICY_EXPIRY_UNSPECIFIED = 0;
+  POLICY_EXPIRY_ACQUISITION = 1;
+  POLICY_EXPIRY_CONFIRMATION = 2;
+  POLICY_EXPIRY_CALL_LIMIT = 3;
+}
+
+enum PositionSource {
+  POSITION_SOURCE_UNSPECIFIED = 0;
+
+  // A detection in the scan source_sequence supports the position.
+  POSITION_SOURCE_MEASURED = 1;
+
+  // The scan had no match. The position comes from the tracker model only.
+  POSITION_SOURCE_PREDICTED = 2;
+}

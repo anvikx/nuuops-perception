@@ -100,22 +100,30 @@ class PerceptionSession:
 
         return self._observation
 
-    def observe(self, frame: ScanFrame, *, age_ns: int = 0) -> TargetObservation:
+    def observe(
+        self, frame: ScanFrame, *, age_ns: int = 0, waited_ns: int = 0
+    ) -> TargetObservation:
         """Process a scan that is age_ns old. Ignore other streams and out-of-order scans.
 
+        waited_ns is the part of age_ns that the scan waited at the caller after its
+        arrival. The deadline of the scan before it is judged at the arrival, so a busy
+        caller does not end a target whose scan came in time. The deadline of this scan
+        is judged at the current time.
+
         Raises:
-            TypeError: age_ns is not an int.
-            ValueError: age_ns is out of range.
+            TypeError: age_ns or waited_ns is not an int.
+            ValueError: age_ns is out of range, or waited_ns is not from 0 to age_ns.
             Exception: Detection or tracking failed. The target is LOST.
         """
         check_int("age_ns", age_ns, 0, INT64_MAX)
+        check_int("waited_ns", waited_ns, 0, age_ns)
 
         # Without an active target every scan is ignored. Recording those scans would evict the
         # one that explains why the target ended.
         if self._diagnostics is None or self._observation.status not in _ACTIVE:
-            self._observe(frame, age_ns)
+            self._observe(frame, age_ns, waited_ns)
         else:
-            self._observe_recorded(frame, age_ns, self._diagnostics)
+            self._observe_recorded(frame, age_ns, waited_ns, self._diagnostics)
 
         return self._observation
 
@@ -160,11 +168,11 @@ class PerceptionSession:
         return self._observation
 
     def _observe_recorded(
-        self, frame: ScanFrame, age_ns: int, diagnostics: DiagnosticRecorder
+        self, frame: ScanFrame, age_ns: int, waited_ns: int, diagnostics: DiagnosticRecorder
     ) -> None:
         diagnostics.begin_scan()
         try:
-            outcome = self._observe(frame, age_ns)
+            outcome = self._observe(frame, age_ns, waited_ns)
         except Exception as error:
             diagnostics.finish_scan(
                 frame,
@@ -178,8 +186,8 @@ class PerceptionSession:
             frame, age_ns=age_ns, outcome=outcome, observation=self._observation
         )
 
-    def _observe(self, frame: ScanFrame, age_ns: int) -> ScanOutcome:
-        self._expire()
+    def _observe(self, frame: ScanFrame, age_ns: int, waited_ns: int) -> ScanOutcome:
+        self._expire(waited_ns)
         if not self._accepts(frame):
             if self._observation.status is TargetStatus.STALE:
                 return ScanOutcome.EXPIRED
@@ -327,8 +335,9 @@ class PerceptionSession:
             measurement_age_ns=age_ns,
         )
 
-    def _expire(self) -> None:
-        if self._observation.status in _ACTIVE and self._clock_ns() >= self._deadline_ns:
+    def _expire(self, waited_ns: int = 0) -> None:
+        judged_at_ns = self._clock_ns() - waited_ns
+        if self._observation.status in _ACTIVE and judged_at_ns >= self._deadline_ns:
             self._finish(TargetStatus.STALE)
 
     def _finish(self, status: TargetStatus) -> None:

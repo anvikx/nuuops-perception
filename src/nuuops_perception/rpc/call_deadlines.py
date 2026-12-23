@@ -1,0 +1,135 @@
+"""Time limits of one call."""
+
+from nuuops_perception.rpc.call_expiry import CallExpiry
+from nuuops_perception.rpc.limits import (
+    CALL_LIMIT_NS,
+    CONFIRM_LIMIT_NS,
+    LOCK_LIMIT_NS,
+    OPEN_LIMIT_NS,
+)
+
+
+class CallDeadlines:
+    """Tracks the limits of one call on the monotonic clock of the server.
+
+    The scan freshness deadline is a mirror of the deadline of the core, so that the
+    adapter can end the call while the core is busy with a scan. It moves only for a scan
+    whose sequence and stream time both increased: a repeated or reordered scan is no new
+    measurement. No time of the client clock is compared with the server clock. The
+    client sends only a duration (the age of the scan at send).
+
+    A reached limit is final. Each change takes the time of its event, and a change at or
+    after a reached limit has no effect, so a late check cannot lose the reason of the
+    end. A change does not report that it had no effect: the caller reads expiry after
+    it. All times must come from the same clock and must not decrease.
+    """
+
+    def __init__(self, created_ns: int) -> None:
+        self._deadlines_ns: dict[CallExpiry, int] = {
+            CallExpiry.OPEN: created_ns + OPEN_LIMIT_NS,
+            CallExpiry.CALL_LIMIT: created_ns + CALL_LIMIT_NS,
+        }
+        self._stale_timeout_ns: int | None = None
+        self._last_scan: tuple[int, int] | None = None
+        # Proposals stop at the lock or at the limit to lock, so the time for new entries
+        # has a bound.
+        self._first_proposed_ns: dict[str, int] = {}
+        self._is_locked = False
+
+    def opened(self, now_ns: int, stale_timeout_ns: int) -> None:
+        """Start the freshness clock and the limit to lock at the accepted AcquireTarget.
+
+        An AcquireTarget at or after the limit to open does not open the call.
+        """
+        if self.expiry(now_ns) is not None:
+            return
+
+        del self._deadlines_ns[CallExpiry.OPEN]
+        self._stale_timeout_ns = stale_timeout_ns
+        self._deadlines_ns[CallExpiry.STALE] = now_ns + stale_timeout_ns
+        self._deadlines_ns[CallExpiry.ACQUISITION] = now_ns + LOCK_LIMIT_NS
+
+    def accept_scan(
+        self, *, sequence: int, elapsed_ns: int, age_at_send_ns: int, receipt_ns: int
+    ) -> bool:
+        """Return True and move the freshness deadline when the scan is a new measurement.
+
+        A scan whose measurement was already too old at receipt moves the deadline into
+        the past, so the next expiry check ends the call. A scan that comes at or after
+        a reached limit is not accepted.
+
+        Raises:
+            RuntimeError: The call is not open and no limit is reached.
+        """
+        if self.expiry(receipt_ns) is not None:
+            return False
+
+        if self._stale_timeout_ns is None:
+            msg = "a scan needs an open call"
+            raise RuntimeError(msg)
+
+        if self._last_scan is not None:
+            last_sequence, last_elapsed_ns = self._last_scan
+            if sequence <= last_sequence or elapsed_ns <= last_elapsed_ns:
+                return False
+
+        self._last_scan = (sequence, elapsed_ns)
+        measured_ns = receipt_ns - age_at_send_ns
+        self._deadlines_ns[CallExpiry.STALE] = measured_ns + self._stale_timeout_ns
+        return True
+
+    def proposed(self, candidate_id: str, now_ns: int) -> None:
+        """Count the limit to confirm from the first proposal of this candidate.
+
+        A repeated observation does not restart it. A candidate that is proposed again
+        keeps its first time, also when its proposal ended or another candidate came
+        between, so a first proposal older than the limit ends the call at once.
+
+        Raises:
+            RuntimeError: The call is locked and no limit is reached. A locked call has
+                no proposal, and a silent one would end it with the limit to confirm.
+        """
+        if self.expiry(now_ns) is not None:
+            return
+
+        if self._is_locked:
+            msg = "a locked call has no proposal"
+            raise RuntimeError(msg)
+
+        first_proposed_ns = self._first_proposed_ns.setdefault(candidate_id, now_ns)
+        self._deadlines_ns[CallExpiry.CONFIRMATION] = first_proposed_ns + CONFIRM_LIMIT_NS
+
+    def proposal_ended(self, now_ns: int) -> None:
+        """Stop the limit to confirm. The limit to lock continues."""
+        if self.expiry(now_ns) is not None:
+            return
+
+        self._deadlines_ns.pop(CallExpiry.CONFIRMATION, None)
+
+    def locked(self, now_ns: int) -> None:
+        """Stop the limits to lock and to confirm. Freshness and the call limit continue."""
+        if self.expiry(now_ns) is not None:
+            return
+
+        self._deadlines_ns.pop(CallExpiry.CONFIRMATION, None)
+        self._deadlines_ns.pop(CallExpiry.ACQUISITION, None)
+        self._is_locked = True
+
+    def expiry(self, now_ns: int) -> CallExpiry | None:
+        """Return the limit that ended the call, or None while all limits hold.
+
+        The earliest reached deadline wins. At the same instant the order of CallExpiry
+        decides, so missing scans are reported before a policy limit.
+        """
+        reached = [
+            (deadline_ns, expiry.value, expiry)
+            for expiry, deadline_ns in self._deadlines_ns.items()
+            if now_ns >= deadline_ns
+        ]
+        if not reached:
+            return None
+        return min(reached)[2]
+
+    def next_deadline_ns(self) -> int:
+        """Return the time of the next check. The call limit always gives one."""
+        return min(self._deadlines_ns.values())

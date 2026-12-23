@@ -2,7 +2,8 @@
 
 Python project for LiDAR perception in NuuOps. The first milestone is tracking one walking
 person while Nuusku stays parked. The current core is synthetic-only. It has no robot
-communication or motion, which the Java backend owns.
+communication or motion, which the Java backend owns. The backend sends scans to the gRPC
+server of this project (see Server).
 
 It pairs leg-shaped segments in 2D (XY) scans and tracks one operator-confirmed candidate
 with Stone Soup. Detection is geometric only, so furniture with a similar shape can give a
@@ -48,6 +49,38 @@ After the setup below, run the synthetic parked-tracking scenario with:
 ```sh
 uv run pytest tests/integration/test_parked_tracking.py --no-cov
 ```
+
+## Server
+
+The server gives the core to the Java backend through the `Track` call of
+`proto/nuuops_perception/wire/v1/perception.proto`. Start it with:
+
+```sh
+uv run python -m nuuops_perception.rpc.main
+```
+
+It reads these environment variables. A value that cannot be used stops the start.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `NUUOPS_PERCEPTION_HOST` | `127.0.0.1` | Listen address. |
+| `NUUOPS_PERCEPTION_PORT` | `50051` | Listen port. |
+| `NUUOPS_PERCEPTION_TLS_CERTIFICATE_FILE` | none | Server certificate chain (PEM). |
+| `NUUOPS_PERCEPTION_TLS_PRIVATE_KEY_FILE` | none | Private key of the server (PEM). |
+| `NUUOPS_PERCEPTION_TLS_CLIENT_CA_FILE` | none | CA that signs the client certificates (PEM). |
+| `NUUOPS_PERCEPTION_CLIENT_ROBOTS` | none | Robots of each client: `client=robot,robot;client=robot`. |
+| `NUUOPS_PERCEPTION_PLAINTEXT_ROBOTS` | none | Robots of a client with no TLS: `robot,robot`. |
+
+Set the three TLS files or none of them. With them the server uses mutual TLS, and a client is
+the common name of its certificate. With none the server accepts only a loopback address.
+With no robot setting, each call is refused.
+
+One robot has one call at a time, and all calls share one inference thread. The server
+learns the surroundings for 3 seconds after each `AcquireTarget`, so keep the zone empty for
+that time. A client that does not take a reply for 5 seconds loses its robot, and its
+call closes with `DEADLINE_EXCEEDED` when it reads again. A second server on the same port
+does not start. The server is tested
+with synthetic scans only.
 
 ## Diagnostics
 

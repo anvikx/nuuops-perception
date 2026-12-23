@@ -216,6 +216,33 @@ def test_negative_age_is_rejected(harness):
         harness.session.observe(harness.frame(AHEAD), age_ns=-1)
 
 
+def test_scan_that_came_in_time_and_then_waited_keeps_the_target(harness):
+    """A busy caller must not end a target whose scan came before the deadline."""
+    harness.lock()
+    frame = harness.frame(AHEAD)
+
+    harness.now_ns += 450 * MS
+    seen = harness.session.observe(frame, age_ns=450 * MS, waited_ns=450 * MS)
+
+    assert seen.status is TargetStatus.LOCKED
+
+
+def test_scan_that_came_after_the_deadline_is_stale_also_when_it_waited(harness):
+    """The wait must not hide that the scan came late."""
+    harness.lock()
+    frame = harness.frame(AHEAD)
+
+    harness.now_ns += 500 * MS
+    seen = harness.session.observe(frame, age_ns=50 * MS, waited_ns=50 * MS)
+
+    assert seen.status is TargetStatus.STALE
+
+
+def test_wait_longer_than_the_age_is_rejected(harness):
+    with pytest.raises(ValueError, match="waited_ns"):
+        harness.session.observe(harness.frame(AHEAD), age_ns=1, waited_ns=2)
+
+
 def test_scan_time_gap_is_stale_when_delivered_fast(harness):
     harness.lock()
     frame = ScanFrame(STREAM, harness.sequence + 1, harness.now_ns + 500 * MS, person(AHEAD))
