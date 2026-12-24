@@ -88,6 +88,13 @@ def _check_scan(scan: pb.ScanFrame) -> None:
     for point in scan.points:
         _require(point, "x_mm", "y_mm")
 
+    # A missing pose must not read as the origin, so a zero is accepted only when sent.
+    _require(scan, "laser_pose")
+    _require(scan.laser_pose, "x_mm", "y_mm", "heading_deg")
+    if not math.isfinite(scan.laser_pose.heading_deg):
+        detail = "LaserPose.heading_deg is not finite"
+        raise _invalid(detail)
+
 
 def _check_confirm(confirm: pb.ConfirmTarget) -> None:
     _require(confirm, "candidate_id")

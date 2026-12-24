@@ -1,20 +1,17 @@
-"""Intermediate results of person detection in one scan."""
+"""Result of person detection in one scan."""
 
 from dataclasses import dataclass
 
-from nuuops_perception.model.diagnostics.pairing_diagnostic import PairingDiagnostic
-from nuuops_perception.model.diagnostics.segment_diagnostic import SegmentDiagnostic
+from nuuops_perception.model.person_candidate import PersonCandidate
 
 
 @dataclass(frozen=True, slots=True)
 class DetectionDiagnostic:
-    """Segments in beam order, and leg pairings with the PAIRED ones first.
+    """The persons that the detector returned, and the best few that a limit refused.
 
-    The tuples are bounded. segment_count and pairing_count are the totals before the cut.
-    Legs and PAIRED entries are kept in preference to rejected ones.
+    Both are in descending order of the score. The refused ones explain a missed person: they
+    were below the score limit or too far from the laser.
     """
 
-    segments: tuple[SegmentDiagnostic, ...]
-    segment_count: int
-    pairings: tuple[PairingDiagnostic, ...]
-    pairing_count: int
+    candidates: tuple[PersonCandidate, ...]
+    rejected: tuple[PersonCandidate, ...]

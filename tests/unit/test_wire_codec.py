@@ -6,6 +6,7 @@ The Java client refuses a reply that breaks a field rule, so each rule has a tes
 import pytest
 
 from nuuops_perception.model.acquisition_zone import AcquisitionZone
+from nuuops_perception.model.laser_pose import LaserPose
 from nuuops_perception.model.position_source import PositionSource
 from nuuops_perception.model.scan_frame import ScanFrame
 from nuuops_perception.model.target_observation import TargetObservation
@@ -20,6 +21,7 @@ SEQUENCE = 41
 OTHER_SEQUENCE = 40
 PROCESSING_NS = 3_000_000
 AGE_NS = 200_000_000
+POSE = pb.LaserPose(x_mm=1615, y_mm=836, heading_deg=90.0)
 
 TARGET_FIELDS = ("candidate_id", "position", "velocity", "position_source", "measurement_age_ns")
 
@@ -49,17 +51,40 @@ def test_scan_keeps_points_in_beam_order_and_takes_the_stream_of_the_call():
         elapsed_ns=900,
         age_at_send_ns=5,
         points=[pb.ScanPointMm(x_mm=3, y_mm=-4), pb.ScanPointMm(x_mm=-1, y_mm=2)],
+        laser_pose=POSE,
     )
 
     assert decode_scan(scan, STREAM_ID) == ScanFrame(
-        stream_id=STREAM_ID, sequence=SEQUENCE, elapsed_ns=900, points_mm=((3, -4), (-1, 2))
+        stream_id=STREAM_ID,
+        sequence=SEQUENCE,
+        elapsed_ns=900,
+        points_mm=((3, -4), (-1, 2)),
+        laser_pose=LaserPose(1615, 836, 90.0),
     )
 
 
 def test_empty_scan_is_a_valid_frame():
-    scan = pb.ScanFrame(sequence=0, elapsed_ns=0, age_at_send_ns=0)
+    scan = pb.ScanFrame(sequence=0, elapsed_ns=0, age_at_send_ns=0, laser_pose=POSE)
 
     assert decode_scan(scan, STREAM_ID).points_mm == ()
+
+
+def test_decodes_laser_pose():
+    scan = pb.ScanFrame(
+        sequence=0,
+        elapsed_ns=0,
+        age_at_send_ns=0,
+        laser_pose=pb.LaserPose(x_mm=-1615, y_mm=836, heading_deg=-0.5),
+    )
+
+    assert decode_scan(scan, STREAM_ID).laser_pose == LaserPose(-1615, 836, -0.5)
+
+
+def test_decodes_explicit_zero_pose():
+    pose = pb.LaserPose(x_mm=0, y_mm=0, heading_deg=0.0)
+    scan = pb.ScanFrame(sequence=0, elapsed_ns=0, age_at_send_ns=0, laser_pose=pose)
+
+    assert decode_scan(scan, STREAM_ID).laser_pose == LaserPose(0, 0, 0.0)
 
 
 def test_measured_lock_carries_each_target_field():

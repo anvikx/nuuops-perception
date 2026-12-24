@@ -20,6 +20,8 @@ CLIENT_CA_VARIABLE = "NUUOPS_PERCEPTION_TLS_CLIENT_CA_FILE"
 CLIENT_ROBOTS_VARIABLE = "NUUOPS_PERCEPTION_CLIENT_ROBOTS"
 # Example: "nuusku". These robots are for a client with no TLS on a loopback address.
 PLAINTEXT_ROBOTS_VARIABLE = "NUUOPS_PERCEPTION_PLAINTEXT_ROBOTS"
+# The file of the network weights. The file is not in Git.
+WEIGHTS_VARIABLE = "NUUOPS_PERCEPTION_WEIGHTS"
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 50051
@@ -106,3 +108,21 @@ def read_authorizer(environment: Mapping[str, str]) -> RobotAuthorizer:
 
     plaintext_robots = _parse_robots(_setting(environment, PLAINTEXT_ROBOTS_VARIABLE) or "")
     return RobotAuthorizer(robots_by_client, plaintext_robots)
+
+
+def read_weights_path(environment: Mapping[str, str]) -> Path:
+    """Return the file of the network weights. The server has no detector without it.
+
+    Raises:
+        ValueError: The variable is not set, or the file does not exist.
+    """
+    text = _setting(environment, WEIGHTS_VARIABLE)
+    if text is None:
+        msg = f"{WEIGHTS_VARIABLE} must name the weights file"
+        raise ValueError(msg)
+
+    path = Path(text)
+    if not path.is_file():
+        msg = f"{WEIGHTS_VARIABLE} names {path}, which is not a file"
+        raise ValueError(msg)
+    return path

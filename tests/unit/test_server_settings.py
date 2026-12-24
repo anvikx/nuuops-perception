@@ -17,8 +17,10 @@ from nuuops_perception.rpc.server_settings import (
     PLAINTEXT_ROBOTS_VARIABLE,
     PORT_VARIABLE,
     PRIVATE_KEY_VARIABLE,
+    WEIGHTS_VARIABLE,
     read_authorizer,
     read_binding,
+    read_weights_path,
 )
 from nuuops_perception.rpc.tls_files import TlsFiles
 
@@ -123,3 +125,28 @@ def test_client_with_two_entries_is_refused():
     """The operator must see the conflict. The server must not select one of the entries."""
     with pytest.raises(ValueError, match="twice"):
         read_authorizer({CLIENT_ROBOTS_VARIABLE: "bench=a;bench=b"})
+
+
+@pytest.mark.parametrize("environment", [{}, {WEIGHTS_VARIABLE: ""}, {WEIGHTS_VARIABLE: "  "}])
+def test_missing_weights_setting_names_the_variable(environment):
+    with pytest.raises(ValueError, match=WEIGHTS_VARIABLE):
+        read_weights_path(environment)
+
+
+def test_missing_weights_file_names_the_file(tmp_path):
+    file = tmp_path / "absent.pth"
+
+    with pytest.raises(ValueError, match=r"absent\.pth"):
+        read_weights_path({WEIGHTS_VARIABLE: str(file)})
+
+
+def test_weights_directory_is_not_a_file(tmp_path):
+    with pytest.raises(ValueError, match=tmp_path.name):
+        read_weights_path({WEIGHTS_VARIABLE: str(tmp_path)})
+
+
+def test_existing_weights_file_gives_its_path(tmp_path):
+    file = tmp_path / "weights.pth"
+    file.write_bytes(b"x")
+
+    assert read_weights_path({WEIGHTS_VARIABLE: f" {file} "}) == file

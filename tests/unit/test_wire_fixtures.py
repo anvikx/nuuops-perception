@@ -39,6 +39,7 @@ def build_scan():
                 pb.ScanPointMm(x_mm=0, y_mm=0),
                 pb.ScanPointMm(x_mm=INT32_MAX, y_mm=INT32_MIN),
             ],
+            laser_pose=pb.LaserPose(x_mm=-1615, y_mm=836, heading_deg=90.5),
         ),
     )
 
@@ -46,7 +47,12 @@ def build_scan():
 def build_empty_scan():
     return pb.ClientEvent(
         request_id=8,
-        scan=pb.ScanFrame(sequence=0, elapsed_ns=0, age_at_send_ns=0),
+        scan=pb.ScanFrame(
+            sequence=0,
+            elapsed_ns=0,
+            age_at_send_ns=0,
+            laser_pose=pb.LaserPose(x_mm=0, y_mm=0, heading_deg=0.0),
+        ),
     )
 
 
@@ -97,6 +103,8 @@ def test_scan_keeps_wide_counters_and_zero_point():
     assert decoded.scan.HasField("age_at_send_ns")
     assert decoded.scan.points[1].HasField("x_mm")
     assert decoded.scan.points[1].HasField("y_mm")
+    assert decoded.scan.laser_pose.x_mm == -1615
+    assert decoded.scan.laser_pose.heading_deg == 90.5
     assert decoded.scan.sequence == ABOVE_32_BITS_SEQUENCE
     assert decoded.scan.elapsed_ns == ABOVE_32_BITS_ELAPSED_NS
 
@@ -107,6 +115,9 @@ def test_empty_scan_is_still_a_scan():
     assert not decoded.scan.points
     assert decoded.WhichOneof("payload") == "scan"
     assert decoded.scan.HasField("sequence")
+    assert decoded.scan.laser_pose.HasField("x_mm")
+    assert decoded.scan.laser_pose.HasField("y_mm")
+    assert decoded.scan.laser_pose.HasField("heading_deg")
 
 
 def test_locked_keeps_zero_processing_time():

@@ -3,3 +3,15 @@ adapted from nuuops-sim.
 Copyright 2026 Anvik Oy
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The files below in src/nuuops_perception/detection are ported from the DR-SPAAM
+repository RWTHVision/2D_lidar_person_detection, commit d12e902, licensed under the
+GNU General Public License version 3 (see LICENSE). Each file names the changes:
+
+  dr_spaam_network.py     from dr_spaam/model/dr_spaam.py and _common.py
+  spatial_attention.py    from dr_spaam/model/dr_spaam.py
+  scan_cutter.py          from dr_spaam/utils/utils.py (scans_to_cutout)
+  person_suppressor.py    from dr_spaam/utils/utils.py (nms_predicted_center)
+
+The test data tests/fixtures/dr_spaam/reference.npz was made with the original code of
+that commit and holds no trained weights. The weights file is not part of this repository.

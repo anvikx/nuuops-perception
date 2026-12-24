@@ -2,10 +2,14 @@
 
 from dataclasses import dataclass
 
-from nuuops_perception.model.validation import COORDINATES_PER_POINT, check_int
+from nuuops_perception.model.laser_pose import LaserPose
+from nuuops_perception.model.validation import (
+    COORDINATES_PER_POINT,
+    INT32_MAX,
+    INT32_MIN,
+    check_int,
+)
 
-INT32_MIN = -(2**31)
-INT32_MAX = 2**31 - 1
 INT64_MAX = 2**63 - 1
 NANOSECONDS_PER_SECOND = 1_000_000_000
 
@@ -32,10 +36,11 @@ class ScanFrame:
     """Map-frame points in millimetres, in beam order.
 
     Missing returns have no entry, so a point index is not a beam number.
+    laser_pose is where the laser stood and looked when it took the scan.
     elapsed_ns is the monotonic time since the start of the stream.
 
     Raises:
-        TypeError: A field or point has the wrong type.
+        TypeError: A field, the pose or a point has the wrong type.
         ValueError: A number is out of range or a point is not a pair.
     """
 
@@ -43,12 +48,16 @@ class ScanFrame:
     sequence: int
     elapsed_ns: int
     points_mm: tuple[tuple[int, int], ...]
+    laser_pose: LaserPose
 
     def __post_init__(self) -> None:
         check_int("stream_id", self.stream_id, 0, INT64_MAX)
         check_int("sequence", self.sequence, 0, INT64_MAX)
         check_int("elapsed_ns", self.elapsed_ns, 0, INT64_MAX)
         _check_points(self.points_mm)
+        if type(self.laser_pose) is not LaserPose:
+            msg = f"laser_pose must be a LaserPose, not {type(self.laser_pose).__name__}"
+            raise TypeError(msg)
 
     def elapsed_seconds_since(self, previous: "ScanFrame") -> float:
         """Return the time from an earlier scan of the same stream. Sequences can be skipped.

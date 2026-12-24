@@ -9,7 +9,7 @@ from uuid import uuid4
 from nuuops_perception.model.acquisition_zone import AcquisitionZone
 from nuuops_perception.model.ambiguous_match import AmbiguousMatch
 from nuuops_perception.model.diagnostics.scan_outcome import ScanOutcome
-from nuuops_perception.model.person_candidate import PersonCandidate, are_one_object
+from nuuops_perception.model.person_candidate import PersonCandidate
 from nuuops_perception.model.position_source import PositionSource
 from nuuops_perception.model.scan_frame import INT64_MAX, ScanFrame
 from nuuops_perception.model.target_observation import TargetObservation
@@ -50,7 +50,7 @@ class PerceptionSession:
     def __init__(  # noqa: PLR0913
         self,
         *,
-        detector: PersonDetector,
+        detector_factory: Callable[[], PersonDetector],
         tracker_factory: Callable[[tuple[float, float], int], TargetTracker],
         clock_ns: Callable[[], int] = monotonic_ns,
         stale_timeout_ns: int = DEFAULT_STALE_TIMEOUT_NS,
@@ -69,7 +69,7 @@ class PerceptionSession:
         self._stable_duration_ns = stable_duration_ns
         self._miss_tolerance_ns = miss_tolerance_ns
         self._background_duration_ns = background_duration_ns
-        self._detector = detector
+        self._detector_factory = detector_factory
         self._tracker_factory = tracker_factory
         self._diagnostics = diagnostics
         self._observation = TargetObservation(TargetStatus.IDLE)
@@ -80,6 +80,7 @@ class PerceptionSession:
         self._last_frame: ScanFrame | None = None
         self._last_elapsed_ns: int | None = None
         self._background = ScanBackground(background_duration_ns)
+        self._detector = detector_factory()
         self._tracker: TargetTracker | None = None
         self._clear_target()
 
@@ -97,6 +98,8 @@ class PerceptionSession:
         self._deadline_ns = self._clock_ns() + self._stale_timeout_ns
         self._last_elapsed_ns = None
         self._background = ScanBackground(self._background_duration_ns)
+        # A detector remembers the scans of its search, so each search gets a new one.
+        self._detector = self._detector_factory()
 
         return self._observation
 
@@ -245,7 +248,7 @@ class PerceptionSession:
         in_zone = tuple(
             candidate for candidate in candidates if zone.contains(candidate.position_mm)
         )
-        if in_zone and not are_one_object(in_zone, candidates):
+        if len(in_zone) > 1:
             self._finish(TargetStatus.ACQUIRING)
             return
 
@@ -255,8 +258,7 @@ class PerceptionSession:
 
         self._finish(TargetStatus.ACQUIRING)
         if in_zone:
-            nearest = min(in_zone, key=lambda seen: dist(seen.position_mm, zone.center_mm))
-            self._start_proposal(frame, nearest.position_mm)
+            self._start_proposal(frame, in_zone[0].position_mm)
 
     def _start_proposal(self, frame: ScanFrame, position_mm: tuple[float, float]) -> None:
         self._tracker = self._tracker_factory(position_mm, frame.elapsed_ns)

@@ -5,13 +5,14 @@ import os
 import socket
 import subprocess
 import sys
+from pathlib import Path
 
 import grpc
 import pytest
 from grpc import aio
 from test_mutual_tls import channel_credentials, make_identity
 
-from nuuops_perception.rpc.main import serve
+from nuuops_perception.rpc.main import _INFERENCE_THREADS, serve
 from nuuops_perception.rpc.perception_server import PerceptionServer
 from nuuops_perception.rpc.robot_authorizer import RobotAuthorizer
 from nuuops_perception.rpc.server_binding import ServerBinding
@@ -22,11 +23,13 @@ from nuuops_perception.rpc.server_settings import (
     PLAINTEXT_ROBOTS_VARIABLE,
     PORT_VARIABLE,
     PRIVATE_KEY_VARIABLE,
+    WEIGHTS_VARIABLE,
     read_authorizer,
     read_binding,
 )
 from nuuops_perception.wire.v1 import perception_pb2 as pb
 from nuuops_perception.wire.v1 import perception_pb2_grpc as pb_grpc
+from synthetic_room import FixedNetwork, needs_weights
 
 ROBOT = "nuusku"
 CLIENT_NAME = "nuuops-backend"
@@ -37,6 +40,19 @@ LOOPBACK = "127.0.0.1"
 READY_TIMEOUT_S = 30
 CALL_TIMEOUT_S = 10
 EXIT_TIMEOUT_S = 30
+PROGRAM = [sys.executable, "-m", "nuuops_perception.rpc.main"]
+PROGRAM_WITHOUT_WEIGHTS = [
+    sys.executable,
+    str(Path(__file__).parents[1] / "server_without_weights.py"),
+]
+NO_PEOPLE = FixedNetwork({})
+# The core learns the background for three seconds and only then uses the network. The gap is
+# shorter than the stale timeout, so the last of these scans is the first one for the network.
+SCAN_COUNT = 3
+SCAN_GAP_NS = 1_500_000_000
+TRACK_AND_CANCEL_STATUSES = [pb.TARGET_STATUS_ACQUIRING] * (1 + SCAN_COUNT) + [
+    pb.TARGET_STATUS_IDLE
+]
 
 
 def free_port():
@@ -65,21 +81,35 @@ def acquire_event(robot_id=ROBOT):
     return pb.ClientEvent(request_id=1, acquire=acquire)
 
 
+def scan_event(sequence):
+    pose = pb.LaserPose(x_mm=0, y_mm=0, heading_deg=0.0)
+    scan = pb.ScanFrame(
+        sequence=sequence,
+        elapsed_ns=sequence * SCAN_GAP_NS,
+        age_at_send_ns=0,
+        laser_pose=pose,
+    )
+    return pb.ClientEvent(request_id=2 + sequence, scan=scan)
+
+
 def cancel_event():
-    return pb.ClientEvent(request_id=2, cancel=pb.CancelTracking())
+    return pb.ClientEvent(request_id=2 + SCAN_COUNT, cancel=pb.CancelTracking())
 
 
-async def open_and_cancel(port):
-    """Open a call, cancel it and return the statuses of the two replies."""
+async def track_and_cancel(port):
+    """Acquire, send empty scans and cancel. Return the status of each reply."""
     async with aio.insecure_channel(f"{LOOPBACK}:{port}") as channel:
         await asyncio.wait_for(channel.channel_ready(), READY_TIMEOUT_S)
         rpc = pb_grpc.PerceptionStub(channel).Track(timeout=CALL_TIMEOUT_S)
         await rpc.write(acquire_event())
-        opened = await rpc.read()
+        replies = [await rpc.read()]
+        for sequence in range(SCAN_COUNT):
+            await rpc.write(scan_event(sequence))
+            replies.append(await rpc.read())
         await rpc.write(cancel_event())
-        cancelled = await rpc.read()
+        replies.append(await rpc.read())
         assert await rpc.code() is grpc.StatusCode.OK
-        return opened.observation.status, cancelled.observation.status
+        return [reply.observation.status for reply in replies]
 
 
 def test_server_serves_the_real_core_until_it_is_told_to_stop():
@@ -89,34 +119,73 @@ def test_server_serves_the_real_core_until_it_is_told_to_stop():
         stop = asyncio.Event()
         binding = ServerBinding(LOOPBACK, port, tls=None)
         authorizer = RobotAuthorizer({}, frozenset({ROBOT}))
-        serving = asyncio.create_task(serve(binding, authorizer, stop))
+        serving = asyncio.create_task(serve(NO_PEOPLE, binding, authorizer, stop))
 
-        statuses = await open_and_cancel(port)
+        statuses = await track_and_cancel(port)
         stop.set()
         await asyncio.wait_for(serving, EXIT_TIMEOUT_S)
         return statuses
 
-    assert asyncio.run(scenario()) == (pb.TARGET_STATUS_ACQUIRING, pb.TARGET_STATUS_IDLE)
+    assert asyncio.run(scenario()) == TRACK_AND_CANCEL_STATUSES
     # The port is free again, so the server released it.
     with socket.socket() as probe:
         probe.bind((LOOPBACK, port))
 
 
-def test_started_program_serves_and_exits_cleanly_on_a_stop_signal():
+def test_program_does_not_start_without_weights():
+    port = free_port()
+    environment = os.environ | {PORT_VARIABLE: str(port), WEIGHTS_VARIABLE: ""}
+
+    ended = subprocess.run(  # noqa: S603  # No outside argument.
+        PROGRAM,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=EXIT_TIMEOUT_S,
+        check=False,
+    )
+
+    assert ended.returncode != 0
+    assert WEIGHTS_VARIABLE in ended.stderr
+    assert_nothing_listens(port)
+
+
+def run_until_stop_signal(program_command, settings):
+    """Start the program, use it as a client and stop it. Return the statuses and its output."""
     port = free_port()
     environment = os.environ | {PORT_VARIABLE: str(port), PLAINTEXT_ROBOTS_VARIABLE: ROBOT}
-    command = [sys.executable, "-m", "nuuops_perception.rpc.main"]
-    program = subprocess.Popen(command, env=environment)  # noqa: S603  # No outside argument.
+    program = subprocess.Popen(  # noqa: S603  # No outside argument.
+        program_command, env=environment | settings, stdout=subprocess.PIPE, text=True
+    )
     try:
-        statuses = asyncio.run(open_and_cancel(port))
+        statuses = asyncio.run(track_and_cancel(port))
         program.terminate()
+        output, _ = program.communicate(timeout=EXIT_TIMEOUT_S)
 
-        assert program.wait(EXIT_TIMEOUT_S) == 0
+        assert program.returncode == 0
     finally:
         program.kill()
-        program.wait(EXIT_TIMEOUT_S)
+        program.communicate(timeout=EXIT_TIMEOUT_S)
+    return statuses, output
 
-    assert statuses == (pb.TARGET_STATUS_ACQUIRING, pb.TARGET_STATUS_IDLE)
+
+def test_program_serves_with_its_thread_count_and_exits_on_a_stop_signal(tmp_path):
+    weights_path = tmp_path / "weights.pth"
+    weights_path.touch()
+
+    statuses, output = run_until_stop_signal(
+        PROGRAM_WITHOUT_WEIGHTS, {WEIGHTS_VARIABLE: str(weights_path)}
+    )
+
+    assert statuses == TRACK_AND_CANCEL_STATUSES
+    assert output.split() == [str(_INFERENCE_THREADS)]
+
+
+@needs_weights
+def test_program_serves_with_the_real_weights():
+    statuses, _ = run_until_stop_signal(PROGRAM, {})
+
+    assert statuses == TRACK_AND_CANCEL_STATUSES
 
 
 def test_stop_ends_an_open_call_and_frees_the_port():
@@ -126,7 +195,7 @@ def test_stop_ends_an_open_call_and_frees_the_port():
     async def scenario():
         binding = ServerBinding(LOOPBACK, port, tls=None)
         authorizer = RobotAuthorizer({}, frozenset({ROBOT}))
-        server = PerceptionServer(binding, authorizer, SHORT_STOP_GRACE_S)
+        server = PerceptionServer(NO_PEOPLE, binding, authorizer, SHORT_STOP_GRACE_S)
         await server.start()
         async with aio.insecure_channel(f"{LOOPBACK}:{port}") as channel:
             rpc = pb_grpc.PerceptionStub(channel).Track(timeout=CALL_TIMEOUT_S)
@@ -145,9 +214,9 @@ def test_second_server_on_the_same_port_does_not_start():
 
     async def scenario():
         nobody = RobotAuthorizer({}, frozenset())
-        first = PerceptionServer(ServerBinding(LOOPBACK, 0, tls=None), nobody)
+        first = PerceptionServer(NO_PEOPLE, ServerBinding(LOOPBACK, 0, tls=None), nobody)
         port = await first.start()
-        second = PerceptionServer(ServerBinding(LOOPBACK, port, tls=None), nobody)
+        second = PerceptionServer(NO_PEOPLE, ServerBinding(LOOPBACK, port, tls=None), nobody)
         try:
             with pytest.raises(RuntimeError):
                 await second.start()
@@ -161,7 +230,7 @@ def test_second_server_on_the_same_port_does_not_start():
 def test_port_in_use_stops_the_start():
     async def scenario(port):
         server = PerceptionServer(
-            ServerBinding(LOOPBACK, port, tls=None), RobotAuthorizer({}, frozenset())
+            NO_PEOPLE, ServerBinding(LOOPBACK, port, tls=None), RobotAuthorizer({}, frozenset())
         )
         await server.start()
 
@@ -202,7 +271,7 @@ async def open_tls_call(tls_material, client, robot_id):
         server_certificate, None if client is None else identities[client]
     )
     server = PerceptionServer(
-        read_binding(environment), read_authorizer(environment), SHORT_STOP_GRACE_S
+        NO_PEOPLE, read_binding(environment), read_authorizer(environment), SHORT_STOP_GRACE_S
     )
     await server.start()
     try:

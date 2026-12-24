@@ -12,11 +12,10 @@ class TargetTracker(Protocol):
         """Match one scan to the target.
 
         Returns the position in mm and velocity in mm/s of a measured match, never of a
-        prediction alone, or None when no candidate matches. Of several matches that are one
-        object, the one nearest to the prediction is used.
+        prediction alone, or None when no candidate matches.
 
         Raises:
-            AmbiguousMatch: The matches are more than one object.
+            AmbiguousMatch: Another person is too near to the target to tell them apart.
         """
 
     def predict(self, elapsed_ns: int) -> tuple[tuple[float, float], tuple[float, float]]:

@@ -4,13 +4,14 @@ version = "0.1.0"
 description = "LiDAR perception for NuuOps"
 readme = "README.md"
 requires-python = ">=3.13,<3.14"
-license = "Apache-2.0"
+license = "Apache-2.0 AND GPL-3.0-only"
 license-files = ["LICENSE", "NOTICE"]
 dependencies = [
     "grpcio>=1.86.1,<2",
     "numpy>=2.5.5",
     "protobuf>=7.35.1,<8",
     "stonesoup>=1.9.1,<2",
+    "torch>=2.16.0,<3",
 ]
 
 [build-system]
@@ -30,6 +31,15 @@ dev = [
     "types-grpcio==1.86.1.20261217",
     "types-protobuf==7.37.0.20261218",
 ]
+
+# The default Linux build of PyTorch brings the CUDA libraries. The server uses only the CPU.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
 
 [tool.ruff]
 target-version = "py313"

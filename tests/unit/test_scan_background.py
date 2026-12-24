@@ -2,16 +2,19 @@
 
 import pytest
 
-from nuuops_perception.model.scan_frame import INT32_MAX, INT32_MIN, ScanFrame
+from nuuops_perception.model.laser_pose import LaserPose
+from nuuops_perception.model.scan_frame import ScanFrame
+from nuuops_perception.model.validation import INT32_MAX, INT32_MIN
 from nuuops_perception.service.scan_background import ScanBackground
 
 MS = 1_000_000
+POSE = LaserPose(0, 0, 0.0)
 CHAIR = (1000, 1000)
 PERSON = (2000, 0)
 
 
 def scan(elapsed_ms, *points_mm):
-    return ScanFrame(1, elapsed_ms, elapsed_ms * MS, points_mm)
+    return ScanFrame(1, elapsed_ms, elapsed_ms * MS, points_mm, POSE)
 
 
 def learn(*scans):

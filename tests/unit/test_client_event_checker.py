@@ -32,7 +32,12 @@ def acquire(request_id=1, **changes):
 
 
 def scan(request_id, **changes):
-    fields = {"sequence": 0, "elapsed_ns": 0, "age_at_send_ns": 0} | changes
+    fields = {
+        "sequence": 0,
+        "elapsed_ns": 0,
+        "age_at_send_ns": 0,
+        "laser_pose": pb.LaserPose(x_mm=-1615, y_mm=836, heading_deg=90.5),
+    } | changes
     present = {name: value for name, value in fields.items() if value is not None}
     return pb.ClientEvent(request_id=request_id, scan=pb.ScanFrame(**present))
 
@@ -186,6 +191,35 @@ def test_scan_with_a_missing_or_negative_counter_is_refused(field, value):
     event = scan(2, **{field: value})
 
     assert refusal(open_checker(), event) is grpc.StatusCode.INVALID_ARGUMENT
+
+
+def test_scan_with_an_explicit_zero_pose_is_accepted():
+    pose = pb.LaserPose(x_mm=0, y_mm=0, heading_deg=0.0)
+
+    open_checker().check(scan(2, laser_pose=pose))
+
+
+def test_scan_without_a_pose_is_refused():
+    # A missing pose must not read as the origin: the laser could stand anywhere.
+    event = scan(2, laser_pose=None)
+
+    assert refusal(open_checker(), event) is grpc.StatusCode.INVALID_ARGUMENT
+
+
+@pytest.mark.parametrize("field", ["x_mm", "y_mm", "heading_deg"])
+def test_scan_with_a_partial_pose_is_refused(field):
+    present = {"x_mm": 1, "y_mm": 2, "heading_deg": 3.0}
+    del present[field]
+    event = scan(2, laser_pose=pb.LaserPose(**present))
+
+    assert refusal(open_checker(), event) is grpc.StatusCode.INVALID_ARGUMENT
+
+
+@pytest.mark.parametrize("heading_deg", [math.nan, math.inf, -math.inf])
+def test_scan_with_a_heading_that_is_not_finite_is_refused(heading_deg):
+    pose = pb.LaserPose(x_mm=0, y_mm=0, heading_deg=heading_deg)
+
+    assert refusal(open_checker(), scan(2, laser_pose=pose)) is grpc.StatusCode.INVALID_ARGUMENT
 
 
 @pytest.mark.parametrize("point", [pb.ScanPointMm(x_mm=10), pb.ScanPointMm(y_mm=10)])

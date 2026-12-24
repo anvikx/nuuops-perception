@@ -4,17 +4,19 @@ import pytest
 
 from nuuops_perception.model.diagnostics.detection_diagnostic import DetectionDiagnostic
 from nuuops_perception.model.diagnostics.scan_outcome import ScanOutcome
+from nuuops_perception.model.laser_pose import LaserPose
 from nuuops_perception.model.scan_frame import ScanFrame
 from nuuops_perception.model.target_observation import TargetObservation
 from nuuops_perception.model.target_status import TargetStatus
 from nuuops_perception.service.diagnostic_recorder import DiagnosticRecorder
 
-EMPTY_DETECTION = DetectionDiagnostic((), 0, (), 0)
+POSE = LaserPose(0, 0, 0.0)
+EMPTY_DETECTION = DetectionDiagnostic(candidates=(), rejected=())
 
 
 def finish(recorder, sequence, error=None):
     recorder.finish_scan(
-        ScanFrame(1, sequence, sequence, ((1, 2),)),
+        ScanFrame(1, sequence, sequence, ((1, 2),), POSE),
         age_ns=0,
         outcome=ScanOutcome.PROCESSED if error is None else ScanOutcome.FAILED,
         observation=TargetObservation(TargetStatus.ACQUIRING),

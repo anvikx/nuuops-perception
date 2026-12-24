@@ -67,6 +67,19 @@ message ScanFrame {
   // Laser returns in beam order. A missing return has no entry, so the index
   // is not a bearing. An empty list is a valid scan.
   repeated ScanPointMm points = 4;
+
+  // The server refuses a scan without a pose.
+  LaserPose laser_pose = 5;
+}
+
+// Position of the laser, not the robot centre, in the map frame at the time of
+// the scan.
+message LaserPose {
+  optional sint32 x_mm = 1;
+  optional sint32 y_mm = 2;
+
+  // Counterclockwise from the map x axis.
+  optional double heading_deg = 3;
 }
 
 message ScanPointMm {

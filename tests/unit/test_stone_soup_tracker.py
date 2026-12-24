@@ -16,11 +16,7 @@ SCAN_NS = 100_000_000
 
 
 def advance(tracker, positions_mm, elapsed_ns):
-    """Give each position its own two legs, so no two positions are the same object."""
-    candidates = tuple(
-        PersonCandidate(position_mm, (2 * index, 2 * index + 1))
-        for index, position_mm in enumerate(positions_mm)
-    )
+    candidates = tuple(PersonCandidate(position_mm, score=0.95) for position_mm in positions_mm)
     return tracker.advance(candidates, elapsed_ns)
 
 
@@ -113,35 +109,61 @@ def test_two_plausible_is_ambiguous(candidates):
         advance(tracker, candidates, SCAN_NS)
 
 
-def test_shared_leg_uses_nearest():
-    # Three legs of one object give three pairs. Each two of them share a leg.
-    probe = AssociationProbe()
-    tracker = StoneSoupTracker((0.0, 0.0), 0, probe)
-    candidates = (
-        PersonCandidate((-200.0, 0.0), (0, 1)),
-        PersonCandidate((10.0, 0.0), (0, 2)),
-        PersonCandidate((200.0, 0.0), (1, 2)),
-    )
-
-    position_mm, _ = tracker.advance(candidates, SCAN_NS)
-
-    assert position_mm == pytest.approx((10.0, 0.0), abs=5.0)
-    assert probe.association.outcome is AssociationOutcome.MATCHED
-    # The first measurement is the one that the filter used.
-    assert probe.association.measurements[0].position_mm == (10.0, 0.0)
-
-
-def test_bridge_does_not_join_two_people():
-    # The inner legs of two people form a pair between them, nearest to the prediction.
-    tracker = StoneSoupTracker((0.0, 0.0), 0)
-    candidates = (
-        PersonCandidate((0.0, -200.0), (0, 1)),
-        PersonCandidate((0.0, 0.0), (1, 2)),
-        PersonCandidate((0.0, 200.0), (2, 3)),
-    )
+@pytest.mark.parametrize("second_mm", [(2799.9, 1000.0), (2000.0, 200.1), (2565.0, 1565.0)])
+def test_second_person_limit(second_mm):
+    # Only the first person is inside the gate, so the gate alone keeps the lock.
+    tracker = StoneSoupTracker((2000.0, 1000.0), 0)
 
     with pytest.raises(AmbiguousMatch):
-        tracker.advance(candidates, SCAN_NS)
+        advance(tracker, ((2000.0, 1000.0), second_mm), SCAN_NS)
+
+
+@pytest.mark.parametrize("second_mm", [(2800.0, 1000.0), (2000.0, 200.0), (2566.0, 1566.0)])
+def test_second_person_outside_the_limit_keeps_the_lock(second_mm):
+    tracker = StoneSoupTracker((2000.0, 1000.0), 0)
+
+    position_mm, _ = advance(tracker, ((2000.0, 1000.0), second_mm), SCAN_NS)
+
+    assert position_mm == pytest.approx((2000.0, 1000.0))
+
+
+def test_second_person_limit_is_from_the_last_position():
+    # The target walks fast, so the prediction is 150 mm ahead of its last position.
+    tracker = StoneSoupTracker((0.0, 0.0), 0)
+    (last_x_mm, _), _ = walk(tracker, 0, 30, 150.0)
+    beside_mm = (last_x_mm + 150.0, 0.0)
+
+    assert advance(tracker, (beside_mm, (last_x_mm + 801.0, 0.0)), 31 * SCAN_NS) is not None
+
+
+def test_two_near_people_without_a_match_are_ambiguous():
+    # Neither person is inside the gate, but one of them can be the target.
+    tracker = StoneSoupTracker((0.0, 0.0), 0)
+
+    with pytest.raises(AmbiguousMatch):
+        advance(tracker, ((700.0, 0.0), (-700.0, 0.0)), SCAN_NS)
+
+
+def test_two_matches_far_from_the_last_position_are_ambiguous():
+    # After misses, a fast person is expected beyond the ambiguity distance from the last match.
+    tracker = StoneSoupTracker((0.0, 0.0), 0)
+    last_mm, _ = walk(tracker, 0, 30, 150.0)
+    expected_mm, _ = tracker.predict(37 * SCAN_NS)
+    people_mm = tuple((expected_mm[0] + aside_mm, 0.0) for aside_mm in (-50.0, 50.0))
+    assert all(math.dist(person_mm, last_mm) > 800 for person_mm in people_mm)
+
+    with pytest.raises(AmbiguousMatch):
+        advance(tracker, people_mm, 37 * SCAN_NS)
+
+
+def test_ambiguity_does_not_change_estimate():
+    tracker = StoneSoupTracker((0.0, 0.0), 0)
+    control = StoneSoupTracker((0.0, 0.0), 0)
+
+    with pytest.raises(AmbiguousMatch):
+        advance(tracker, ((50.0, 0.0), (700.0, 0.0)), SCAN_NS)
+
+    assert tracker.predict(2 * SCAN_NS) == control.predict(2 * SCAN_NS)
 
 
 def test_predicts_along_the_walk():
@@ -261,6 +283,19 @@ def test_diagnoses_ambiguity():
     verdicts = [measurement.verdict for measurement in probe.association.measurements]
     assert verdicts == [MeasurementVerdict.PLAUSIBLE] * 2
     assert probe.association.filtered_position_mm is None
+
+
+def test_diagnoses_second_person_outside_the_gate():
+    probe = AssociationProbe()
+    tracker = StoneSoupTracker((0.0, 0.0), 0, probe)
+
+    with pytest.raises(AmbiguousMatch):
+        advance(tracker, ((700.0, 0.0), (50.0, 0.0)), SCAN_NS)
+
+    assert probe.association.outcome is AssociationOutcome.AMBIGUOUS
+    assert probe.association.filtered_position_mm is None
+    verdicts = [measurement.verdict for measurement in probe.association.measurements]
+    assert verdicts == [MeasurementVerdict.PLAUSIBLE, MeasurementVerdict.OUTSIDE_GATE]
 
 
 def test_diagnoses_prediction_without_candidates():

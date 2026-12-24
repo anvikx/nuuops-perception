@@ -1,6 +1,7 @@
 """Client messages as values of the core. ClientEventChecker accepted the message first."""
 
 from nuuops_perception.model.acquisition_zone import AcquisitionZone
+from nuuops_perception.model.laser_pose import LaserPose
 from nuuops_perception.model.scan_frame import ScanFrame
 from nuuops_perception.wire.v1 import perception_pb2 as pb
 
@@ -19,4 +20,9 @@ def decode_scan(scan: pb.ScanFrame, stream_id: int) -> ScanFrame:
         sequence=scan.sequence,
         elapsed_ns=scan.elapsed_ns,
         points_mm=tuple((point.x_mm, point.y_mm) for point in scan.points),
+        laser_pose=LaserPose(
+            x_mm=scan.laser_pose.x_mm,
+            y_mm=scan.laser_pose.y_mm,
+            heading_deg=scan.laser_pose.heading_deg,
+        ),
     )

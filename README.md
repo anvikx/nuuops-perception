@@ -5,12 +5,16 @@ person while Nuusku stays parked. The current core is synthetic-only. It has no 
 communication or motion, which the Java backend owns. The backend sends scans to the gRPC
 server of this project (see Server).
 
-It pairs leg-shaped segments in 2D (XY) scans and tracks one operator-confirmed candidate
-with Stone Soup. Detection is geometric only, so furniture with a similar shape can give a
-false positive. The thresholds are experimental and not verified on robot data.
+It finds persons in 2D (XY) scans with the DR-SPAAM neural network on the CPU and tracks one
+operator-confirmed person with Stone Soup. The laser must give 541 beams over 270 degrees.
+Furniture can still give a false person. The limits are experimental, and tracking is not
+verified with a real person or a moving robot.
 
-`create_session()` in `app/session_factory.py` wires a `PerceptionSession` to the leg detector
-and the tracker. The caller drives its lifecycle:
+The network needs a weights file that is not part of this repository. See Server for its
+setting. The project is `Apache-2.0 AND GPL-3.0-only`, see `NOTICE`.
+
+`create_session()` in `app/session_factory.py` wires a `PerceptionSession` to the person
+detector and the tracker. The caller drives its lifecycle:
 
 1. `acquire(stream_id, zone)` drops any target and starts a new search in the zone. Keep the
    zone empty for the first 3 seconds, while the session learns the static surroundings.
@@ -36,10 +40,11 @@ A predicted proposal cannot be confirmed.
 | `stale_timeout_ns` | 500 ms | Longest age of the newest accepted scan. |
 
 A person who stands in the zone while the session learns becomes background and is not
-proposed. The background applies to the search only. After the lock, leg-shaped
-furniture close to the person can still cause `AMBIGUOUS`. In the synthetic scene this occurs
-closer than about 0.7 m. Two people can count as one when the scan shows only three of their
-legs.
+proposed. The background applies to the search only. Two people in the zone give no proposal.
+
+After the lock, a second detected person closer than 0.8 m to the last position of the target
+ends the session with `AMBIGUOUS`. Furniture that the network reports as a person counts too.
+Two people closer than about 0.5 m can give one detection between them.
 
 The caller must call `interrupt(stream_id)` when a scan stream is interrupted. After `LOST`,
 `AMBIGUOUS` or `STALE`, only `acquire()` starts a new search. The session is not thread safe.
@@ -50,10 +55,13 @@ After the setup below, run the synthetic parked-tracking scenario with:
 uv run pytest tests/integration/test_parked_tracking.py --no-cov
 ```
 
+The tests with the real network are skipped when `NUUOPS_PERCEPTION_WEIGHTS` is not set.
+
 ## Server
 
 The server gives the core to the Java backend through the `Track` call of
-`proto/nuuops_perception/wire/v1/perception.proto`. Start it with:
+`proto/nuuops_perception/wire/v1/perception.proto`. Each scan must have the laser pose, or the
+call is refused. Start it with:
 
 ```sh
 uv run python -m nuuops_perception.rpc.main
@@ -63,6 +71,7 @@ It reads these environment variables. A value that cannot be used stops the star
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
+| `NUUOPS_PERCEPTION_WEIGHTS` | required | Weights file of the network. Its checksum is fixed in the code. |
 | `NUUOPS_PERCEPTION_HOST` | `127.0.0.1` | Listen address. |
 | `NUUOPS_PERCEPTION_PORT` | `50051` | Listen port. |
 | `NUUOPS_PERCEPTION_TLS_CERTIFICATE_FILE` | none | Server certificate chain (PEM). |
@@ -75,7 +84,9 @@ Set the three TLS files or none of them. With them the server uses mutual TLS, a
 the common name of its certificate. With none the server accepts only a loopback address.
 With no robot setting, each call is refused.
 
-One robot has one call at a time, and all calls share one inference thread. The server
+One robot has one call at a time, and all calls share one inference thread. The server is
+meant for one robot at a time, because one scan can take most of a scan period. The client
+must wait for the reply to a scan before it sends the next one. The server
 learns the surroundings for 3 seconds after each `AcquireTarget`, so keep the zone empty for
 that time. A client that does not take a reply for 5 seconds loses its robot, and its
 call closes with `DEADLINE_EXCEEDED` when it reads again. A second server on the same port
@@ -92,14 +103,15 @@ from nuuops_perception.app.session_factory import create_session
 from nuuops_perception.service.diagnostic_recorder import DiagnosticRecorder
 
 recorder = DiagnosticRecorder(capacity=100)
-session = create_session(diagnostics=recorder)
+# network is the result of DrSpaamLoader(weights_path).load().
+session = create_session(network, diagnostics=recorder)
 # After some calls to observe():
 frame = recorder.latest
 ```
 
-Each `DiagnosticFrame` identifies its source scan and holds the segments, leg pairings,
-prediction, measurements, filtered state and processing time from the same detection and
-tracking pass. The recorder keeps the newest frames in memory and limits the entries in each
+Each `DiagnosticFrame` identifies its source scan and holds the detected persons with their
+scores, the best few rejected detections, the prediction, measurements, filtered state and
+processing time from the same detection and tracking pass. The recorder keeps the newest frames in memory and limits the entries in each
 one. Use one recorder per session, from the thread that owns the session.
 
 Frames are history, not evidence of a current target. Expiry during `current()` or `confirm()`

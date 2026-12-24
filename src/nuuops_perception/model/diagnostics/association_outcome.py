@@ -4,10 +4,7 @@ from enum import StrEnum
 
 
 class AssociationOutcome(StrEnum):
-    """Plausible measurements of one object, of none, or of more than one.
-
-    One object can give several plausible measurements. The first one was used.
-    """
+    """One person matched, no person matched, or a second person was too near to choose."""
 
     MATCHED = "MATCHED"
     NO_MATCH = "NO_MATCH"

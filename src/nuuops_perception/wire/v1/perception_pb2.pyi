@@ -229,6 +229,7 @@ class ScanFrame(_message.Message):
     ELAPSED_NS_FIELD_NUMBER: _builtins.int
     AGE_AT_SEND_NS_FIELD_NUMBER: _builtins.int
     POINTS_FIELD_NUMBER: _builtins.int
+    LASER_POSE_FIELD_NUMBER: _builtins.int
     sequence: _builtins.int
     """The server accepts a scan only when sequence and elapsed_ns both increase."""
     elapsed_ns: _builtins.int
@@ -241,6 +242,10 @@ class ScanFrame(_message.Message):
         is not a bearing. An empty list is a valid scan.
         """
 
+    @_builtins.property
+    def laser_pose(self) -> Global___LaserPose:
+        """The server refuses a scan without a pose."""
+
     def __init__(
         self,
         *,
@@ -248,10 +253,11 @@ class ScanFrame(_message.Message):
         elapsed_ns: _builtins.int | None = ...,
         age_at_send_ns: _builtins.int | None = ...,
         points: _abc.Iterable[Global___ScanPointMm] | None = ...,
+        laser_pose: Global___LaserPose | None = ...,
     ) -> None: ...
-    _HasFieldArgType: _TypeAlias = _typing.Literal["_age_at_send_ns", b"_age_at_send_ns", "_elapsed_ns", b"_elapsed_ns", "_sequence", b"_sequence", "age_at_send_ns", b"age_at_send_ns", "elapsed_ns", b"elapsed_ns", "sequence", b"sequence"]  # noqa: Y015
+    _HasFieldArgType: _TypeAlias = _typing.Literal["_age_at_send_ns", b"_age_at_send_ns", "_elapsed_ns", b"_elapsed_ns", "_sequence", b"_sequence", "age_at_send_ns", b"age_at_send_ns", "elapsed_ns", b"elapsed_ns", "laser_pose", b"laser_pose", "sequence", b"sequence"]  # noqa: Y015
     def HasField(self, field_name: _HasFieldArgType) -> _builtins.bool: ...
-    _ClearFieldArgType: _TypeAlias = _typing.Literal["_age_at_send_ns", b"_age_at_send_ns", "_elapsed_ns", b"_elapsed_ns", "_sequence", b"_sequence", "age_at_send_ns", b"age_at_send_ns", "elapsed_ns", b"elapsed_ns", "points", b"points", "sequence", b"sequence"]  # noqa: Y015
+    _ClearFieldArgType: _TypeAlias = _typing.Literal["_age_at_send_ns", b"_age_at_send_ns", "_elapsed_ns", b"_elapsed_ns", "_sequence", b"_sequence", "age_at_send_ns", b"age_at_send_ns", "elapsed_ns", b"elapsed_ns", "laser_pose", b"laser_pose", "points", b"points", "sequence", b"sequence"]  # noqa: Y015
     def ClearField(self, field_name: _ClearFieldArgType) -> None: ...
     _WhichOneofReturnType__age_at_send_ns: _TypeAlias = _typing.Literal["age_at_send_ns"]  # noqa: Y015
     _WhichOneofArgType__age_at_send_ns: _TypeAlias = _typing.Literal["_age_at_send_ns", b"_age_at_send_ns"]  # noqa: Y015
@@ -267,6 +273,47 @@ class ScanFrame(_message.Message):
     def WhichOneof(self, oneof_group: _WhichOneofArgType__sequence) -> _WhichOneofReturnType__sequence | None: ...
 
 Global___ScanFrame: _TypeAlias = ScanFrame  # noqa: Y015
+
+@_typing.final
+class LaserPose(_message.Message):
+    """Position of the laser, not the robot centre, in the map frame at the time of
+    the scan.
+    """
+
+    DESCRIPTOR: _descriptor.Descriptor
+
+    X_MM_FIELD_NUMBER: _builtins.int
+    Y_MM_FIELD_NUMBER: _builtins.int
+    HEADING_DEG_FIELD_NUMBER: _builtins.int
+    x_mm: _builtins.int
+    y_mm: _builtins.int
+    heading_deg: _builtins.float
+    """Counterclockwise from the map x axis."""
+    def __init__(
+        self,
+        *,
+        x_mm: _builtins.int | None = ...,
+        y_mm: _builtins.int | None = ...,
+        heading_deg: _builtins.float | None = ...,
+    ) -> None: ...
+    _HasFieldArgType: _TypeAlias = _typing.Literal["_heading_deg", b"_heading_deg", "_x_mm", b"_x_mm", "_y_mm", b"_y_mm", "heading_deg", b"heading_deg", "x_mm", b"x_mm", "y_mm", b"y_mm"]  # noqa: Y015
+    def HasField(self, field_name: _HasFieldArgType) -> _builtins.bool: ...
+    _ClearFieldArgType: _TypeAlias = _typing.Literal["_heading_deg", b"_heading_deg", "_x_mm", b"_x_mm", "_y_mm", b"_y_mm", "heading_deg", b"heading_deg", "x_mm", b"x_mm", "y_mm", b"y_mm"]  # noqa: Y015
+    def ClearField(self, field_name: _ClearFieldArgType) -> None: ...
+    _WhichOneofReturnType__heading_deg: _TypeAlias = _typing.Literal["heading_deg"]  # noqa: Y015
+    _WhichOneofArgType__heading_deg: _TypeAlias = _typing.Literal["_heading_deg", b"_heading_deg"]  # noqa: Y015
+    _WhichOneofReturnType__x_mm: _TypeAlias = _typing.Literal["x_mm"]  # noqa: Y015
+    _WhichOneofArgType__x_mm: _TypeAlias = _typing.Literal["_x_mm", b"_x_mm"]  # noqa: Y015
+    _WhichOneofReturnType__y_mm: _TypeAlias = _typing.Literal["y_mm"]  # noqa: Y015
+    _WhichOneofArgType__y_mm: _TypeAlias = _typing.Literal["_y_mm", b"_y_mm"]  # noqa: Y015
+    @_typing.overload
+    def WhichOneof(self, oneof_group: _WhichOneofArgType__heading_deg) -> _WhichOneofReturnType__heading_deg | None: ...
+    @_typing.overload
+    def WhichOneof(self, oneof_group: _WhichOneofArgType__x_mm) -> _WhichOneofReturnType__x_mm | None: ...
+    @_typing.overload
+    def WhichOneof(self, oneof_group: _WhichOneofArgType__y_mm) -> _WhichOneofReturnType__y_mm | None: ...
+
+Global___LaserPose: _TypeAlias = LaserPose  # noqa: Y015
 
 @_typing.final
 class ScanPointMm(_message.Message):

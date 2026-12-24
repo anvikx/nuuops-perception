@@ -5,6 +5,7 @@ from itertools import pairwise
 
 import pytest
 
+from nuuops_perception.model.laser_pose import LaserPose
 from nuuops_perception.model.scan_frame import ScanFrame
 
 INT32_MIN = -(2**31)
@@ -13,7 +14,13 @@ INT64_MAX = 2**63 - 1
 
 
 def make_frame(**overrides):
-    fields = {"stream_id": 1, "sequence": 1, "elapsed_ns": 1, "points_mm": ()}
+    fields = {
+        "stream_id": 1,
+        "sequence": 1,
+        "elapsed_ns": 1,
+        "points_mm": (),
+        "laser_pose": LaserPose(0, 0, 0.0),
+    }
     return ScanFrame(**(fields | overrides))
 
 
@@ -128,3 +135,15 @@ def test_frame_is_immutable():
     with pytest.raises(FrozenInstanceError):
         frame.sequence = 2
     assert not hasattr(frame, "__dict__")
+
+
+def test_keeps_laser_pose():
+    pose = LaserPose(-1615, 836, 90.5)
+
+    assert make_frame(laser_pose=pose).laser_pose == pose
+
+
+@pytest.mark.parametrize("pose", [None, (0, 0, 0.0), {"x_mm": 0}])
+def test_rejects_laser_pose_type(pose):
+    with pytest.raises(TypeError, match="laser_pose must be a LaserPose"):
+        make_frame(laser_pose=pose)

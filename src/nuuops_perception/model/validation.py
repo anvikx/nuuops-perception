@@ -3,6 +3,8 @@
 import math
 
 COORDINATES_PER_POINT = 2
+INT32_MIN = -(2**31)
+INT32_MAX = 2**31 - 1
 
 
 def check_int(name: str, value: object, minimum: int, maximum: int) -> None:

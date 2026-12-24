@@ -31,9 +31,13 @@ class PerceptionService(pb_grpc.PerceptionServicer):
     """Serves Track on an asyncio server.
 
     The call sends one reply for each client event and reads the next event only after
-    that reply, so gRPC flow control holds the client back and no queue is needed. A time
-    limit ends the call also while the client is silent or the core is busy, and the send
-    limit ends it when the client does not take a reply.
+    that reply, so the core gets one scan at a time and in order. Events that a client sends
+    before that wait in the gRPC transport. It can hold megabytes before it stops the client, and
+    the age of a scan does not include that wait. So the client must send one scan and wait
+    for its reply.
+
+    A time limit ends the call also while the client is silent or the core is busy, and the
+    send limit ends it when the client does not take a reply.
 
     The session factory must use the clock of this service.
     """

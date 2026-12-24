@@ -20,6 +20,7 @@ from nuuops_perception.wire.v1 import perception_pb2 as pb
 
 ROBOT = "nuusku"
 STREAM_ID = 7
+POSE = pb.LaserPose(x_mm=0, y_mm=0, heading_deg=0.0)
 CREATED_NS = 7_000_000_000_000
 STALE_TIMEOUT_NS = 500_000_000
 MISS_TOLERANCE_NS = 300_000_000
@@ -70,6 +71,7 @@ class Bench:
             elapsed_ns=sequence * SCAN_PERIOD_NS,
             age_at_send_ns=age_at_send_ns,
             points=[pb.ScanPointMm(x_mm=1600, y_mm=sequence)],
+            laser_pose=POSE,
         )
         return self.send(scan=frame)
 
@@ -160,7 +162,7 @@ def test_scan_age_counts_the_send_age_and_the_wait_for_the_core(bench):
     """The core must not take a scan that waited in the queue for a fresh one."""
     bench.open()
     bench.now_ns += SCAN_PERIOD_NS
-    frame = pb.ScanFrame(sequence=1, elapsed_ns=1, age_at_send_ns=AGE_AT_SEND_NS)
+    frame = pb.ScanFrame(sequence=1, elapsed_ns=1, age_at_send_ns=AGE_AT_SEND_NS, laser_pose=POSE)
     job = bench.call.begin(pb.ClientEvent(request_id=2, scan=frame), bench.now_ns)
 
     bench.now_ns += QUEUE_TIME_NS
@@ -283,7 +285,7 @@ def test_terminal_answer_of_the_core_wins_over_a_limit_reached_later(bench):
     bench.open()
     bench.session.on_scan = lambda _frame: TargetObservation(TargetStatus.AMBIGUOUS)
     bench.now_ns += SCAN_PERIOD_NS
-    frame = pb.ScanFrame(sequence=1, elapsed_ns=1, age_at_send_ns=0)
+    frame = pb.ScanFrame(sequence=1, elapsed_ns=1, age_at_send_ns=0, laser_pose=POSE)
     job = bench.call.begin(pb.ClientEvent(request_id=2, scan=frame), bench.now_ns)
     answer = job()
 
@@ -296,7 +298,7 @@ def test_terminal_answer_of_the_core_wins_over_a_limit_reached_later(bench):
 def test_limit_reached_while_the_core_worked_replaces_a_reply_that_continues(bench):
     bench.open()
     bench.now_ns += SCAN_PERIOD_NS
-    frame = pb.ScanFrame(sequence=1, elapsed_ns=1, age_at_send_ns=0)
+    frame = pb.ScanFrame(sequence=1, elapsed_ns=1, age_at_send_ns=0, laser_pose=POSE)
     job = bench.call.begin(pb.ClientEvent(request_id=2, scan=frame), bench.now_ns)
     answer = job()
 

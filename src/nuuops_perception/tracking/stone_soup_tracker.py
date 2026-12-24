@@ -22,7 +22,7 @@ from nuuops_perception.model.diagnostics.association_diagnostic import Associati
 from nuuops_perception.model.diagnostics.association_outcome import AssociationOutcome
 from nuuops_perception.model.diagnostics.measurement_diagnostic import MeasurementDiagnostic
 from nuuops_perception.model.diagnostics.measurement_verdict import MeasurementVerdict
-from nuuops_perception.model.person_candidate import PersonCandidate, are_one_object
+from nuuops_perception.model.person_candidate import PersonCandidate
 from nuuops_perception.port.diagnostic_sink import DiagnosticSink
 
 MM_PER_M = 1000.0
@@ -38,6 +38,10 @@ INITIAL_SPEED_SIGMA_M_PER_S = 1.5
 GATE_MAHALANOBIS = 3.035
 # The statistical gate grows with the time since the last measurement. This limit does not.
 MAX_JUMP_M = 0.5
+# The detector can give one candidate for two persons who are less than 500 mm apart, and that
+# candidate can move the track to the wrong person. This distance is larger, so that the rule
+# can act before that.
+AMBIGUITY_DISTANCE_MM = 800
 # Bounds the diagnostics of one scan.
 MAX_MEASUREMENT_DIAGNOSTICS = 256
 
@@ -86,7 +90,24 @@ def _describe_measurement(
     )
 
 
+def _judge(
+    last_position_mm: tuple[float, float],
+    candidates: tuple[PersonCandidate, ...],
+    matches: list[SingleHypothesis],
+) -> AssociationOutcome:
+    near_count = sum(
+        math.dist(candidate.position_mm, last_position_mm) < AMBIGUITY_DISTANCE_MM
+        for candidate in candidates
+    )
+    # The gate can reach past the ambiguity distance from the last position, because it is
+    # around the prediction. So each count can find a second person that the other one misses.
+    if near_count > 1 or len(matches) > 1:
+        return AssociationOutcome.AMBIGUOUS
+    return AssociationOutcome.MATCHED if matches else AssociationOutcome.NO_MATCH
+
+
 def _describe_association(
+    outcome: AssociationOutcome,
     candidates: list[tuple[PersonCandidate, Detection]],
     hypotheses: MultipleHypothesis,
     matches: list[SingleHypothesis],
@@ -104,12 +125,6 @@ def _describe_association(
     matches_first = sorted(
         candidates, key=lambda candidate: ranks.get(id(candidate[1]), len(matches))
     )
-
-    outcome = AssociationOutcome.NO_MATCH
-    if filtered is not None:
-        outcome = AssociationOutcome.MATCHED
-    elif matches:
-        outcome = AssociationOutcome.AMBIGUOUS
 
     position_mm, velocity_mm_s = (None, None) if filtered is None else filtered
     return AssociationDiagnostic(
@@ -186,11 +201,11 @@ class StoneSoupTracker:
         """Match one scan to the target.
 
         Returns the filtered position in mm and velocity in mm/s, or None when no candidate
-        is inside the gate. The estimate changes only when a value is returned. Candidates that
-        share a leg are one object, and the one nearest to the prediction is used.
+        is inside the gate. The estimate changes only when a value is returned.
 
         Raises:
-            AmbiguousMatch: The candidates inside the gate are more than one object.
+            AmbiguousMatch: More than one candidate is inside the gate, or is nearer than
+                AMBIGUITY_DISTANCE_MM to the position of the last match.
             ValueError: elapsed_ns did not increase, or a candidate is not finite.
         """
         if elapsed_ns <= self._elapsed_ns:
@@ -210,43 +225,42 @@ class StoneSoupTracker:
 
         hypotheses = self._hypothesiser.hypothesise(self._estimate, detections, timestamp)
         # A false hypothesis is the missed detection that the hypothesiser always adds.
-        # The hypothesiser sorts by gate distance. Both axes use the same model, so its first
-        # measurement is also the nearest one.
         matches = [
             hypothesis
             for hypothesis in hypotheses
             if hypothesis
             and _distance_m(hypothesis.prediction, hypothesis.measurement) <= MAX_JUMP_M
         ]
-        candidate_by_id = {
-            id(detection): candidate
-            for candidate, detection in zip(candidates, detections, strict=True)
-        }
-        is_one_object = are_one_object(
-            [candidate_by_id[id(match.measurement)] for match in matches], candidates
-        )
+        outcome = _judge(_pair_mm(self._estimate, POSITION_INDICES), candidates, matches)
         filtered = None
-        if is_one_object:
-            posterior = self._updater.update(matches[0])
-            # A plain state drops the links to the hypothesis and to earlier states.
-            self._estimate = GaussianState(
-                posterior.state_vector, posterior.covar, timestamp=timestamp
-            )
-            filtered = (
-                _pair_mm(self._estimate, POSITION_INDICES),
-                _pair_mm(self._estimate, VELOCITY_INDICES),
-            )
+        if outcome is AssociationOutcome.MATCHED:
+            filtered = self._update(matches[0])
 
         if self._diagnostics is not None:
             self._diagnostics.record_association(
                 lambda: _describe_association(
-                    list(zip(candidates, detections, strict=True)), hypotheses, matches, filtered
+                    outcome,
+                    list(zip(candidates, detections, strict=True)),
+                    hypotheses,
+                    matches,
+                    filtered,
                 )
             )
-        if matches and not is_one_object:
-            msg = f"{len(matches)} candidates of several objects are inside the gate"
+        if outcome is AssociationOutcome.AMBIGUOUS:
+            msg = f"a second person is too near to the target, {len(matches)} are inside the gate"
             raise AmbiguousMatch(msg)
         return filtered
+
+    def _update(self, match: SingleHypothesis) -> tuple[tuple[float, float], tuple[float, float]]:
+        posterior = self._updater.update(match)
+        # A plain state drops the links to the hypothesis and to earlier states.
+        self._estimate = GaussianState(
+            posterior.state_vector, posterior.covar, timestamp=posterior.timestamp
+        )
+        return (
+            _pair_mm(self._estimate, POSITION_INDICES),
+            _pair_mm(self._estimate, VELOCITY_INDICES),
+        )
 
     def predict(self, elapsed_ns: int) -> tuple[tuple[float, float], tuple[float, float]]:
         """Return the expected position in mm and velocity in mm/s. Never evidence of the target.

@@ -22,7 +22,6 @@ from test_parked_tracking import (
     STABLE_SCANS,
     WALL_DISTANCE_MM,
     WALL_JITTER_MM,
-    scan_points_mm,
 )
 
 from nuuops_perception.app.session_factory import create_session
@@ -35,9 +34,11 @@ from nuuops_perception.rpc.robot_authorizer import RobotAuthorizer
 from nuuops_perception.rpc.server_binding import ServerBinding
 from nuuops_perception.wire.v1 import perception_pb2 as pb
 from nuuops_perception.wire.v1 import perception_pb2_grpc as pb_grpc
+from synthetic_room import PlacedNetwork, room_points_mm
 
 ROBOT = "nuusku"
 STREAM_ID = 7
+POSE = pb.LaserPose(x_mm=0, y_mm=0, heading_deg=0.0)
 CLOCK_ORIGIN_NS = 5_000_000_000_000
 SCAN_PERIOD_NS = 100_000_000
 STALE_TIMEOUT_NS = 500_000_000
@@ -152,6 +153,7 @@ class Client:
             elapsed_ns=sequence * SCAN_PERIOD_NS,
             age_at_send_ns=age_at_send_ns,
             points=[pb.ScanPointMm(x_mm=x_mm, y_mm=y_mm) for x_mm, y_mm in points_mm],
+            laser_pose=POSE,
         )
 
     async def scan(self, sequence, **changes):
@@ -261,6 +263,7 @@ class HeldScan:
 def test_person_is_proposed_confirmed_and_followed_by_the_real_core(session):
     def real_session(stale_timeout_ns, miss_tolerance_ns):
         return create_session(
+            PlacedNetwork((PERSON_DISTANCE_MM, 0)),
             clock_ns=stage_clock[0],
             stale_timeout_ns=stale_timeout_ns,
             miss_tolerance_ns=miss_tolerance_ns,
@@ -271,7 +274,7 @@ def test_person_is_proposed_confirmed_and_followed_by_the_real_core(session):
 
     def person_scan(sequence):
         wall_distance_mm = WALL_DISTANCE_MM + WALL_JITTER_MM * (sequence % 2)
-        return scan_points_mm([(PERSON_DISTANCE_MM, 0)], wall_distance_mm)
+        return room_points_mm((PERSON_DISTANCE_MM, 0), wall_mm=wall_distance_mm)
 
     async def scenario(stage):
         stage_clock.append(stage.clock_ns)
@@ -425,6 +428,38 @@ def test_new_calls_are_refused_while_the_core_works_for_a_disconnected_call(sess
         await stage.opened()
 
     play(scenario, session)
+
+
+def test_scans_that_arrive_during_a_held_scan_are_answered_in_order(session):
+    """The core is not thread safe, so an early scan must wait and must not be dropped."""
+    held = HeldScan(session)
+    core_order = []
+
+    def hold_and_note(frame):
+        core_order.append(("start", frame.sequence))
+        observation = held.hold(frame)
+        core_order.append(("end", frame.sequence))
+        return observation
+
+    session.on_scan = hold_and_note
+    # The client replaced scan 2 and scan 4 with newer ones.
+    sequences = (1, 3, 5, 6)
+
+    async def scenario(stage):
+        client = await stage.opened()
+        try:
+            for sequence in sequences:
+                await client.write(scan=client.scan_frame(sequence=sequence))
+            await held.wait_for_start()
+            assert core_order == [("start", 1)]
+        finally:
+            held.release.set()
+
+        replies = [await client.read() for _ in sequences]
+        assert [reply.observation.source_sequence for reply in replies] == list(sequences)
+
+    play(scenario, session)
+    assert core_order == [(step, sequence) for sequence in sequences for step in ("start", "end")]
 
 
 def test_limit_ends_the_call_while_the_core_works_and_the_worker_stays_busy(session):

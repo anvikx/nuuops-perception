@@ -5,18 +5,34 @@ import logging
 import os
 import signal
 
+import torch
+
+from nuuops_perception.detection.dr_spaam_loader import DrSpaamLoader
+from nuuops_perception.detection.dr_spaam_network import DrSpaamNetwork
 from nuuops_perception.rpc.perception_server import PerceptionServer
 from nuuops_perception.rpc.robot_authorizer import RobotAuthorizer
 from nuuops_perception.rpc.server_binding import ServerBinding
-from nuuops_perception.rpc.server_settings import read_authorizer, read_binding
+from nuuops_perception.rpc.server_settings import (
+    read_authorizer,
+    read_binding,
+    read_weights_path,
+)
 
 _STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM)
+# The fastest of 1, 2, 4 and 6 on the development Mac, which has 6 performance cores. The median
+# there is 76 ms of a scan period of 102 ms. Measure again on the computer that runs the server.
+_INFERENCE_THREADS = 6
 _LOG = logging.getLogger(__name__)
 
 
-async def serve(binding: ServerBinding, authorizer: RobotAuthorizer, stop: asyncio.Event) -> None:
+async def serve(
+    network: DrSpaamNetwork,
+    binding: ServerBinding,
+    authorizer: RobotAuthorizer,
+    stop: asyncio.Event,
+) -> None:
     """Serve until stop is set, then end the open calls and free the port."""
-    server = PerceptionServer(binding, authorizer)
+    server = PerceptionServer(network, binding, authorizer)
     port = await server.start()
     _LOG.info("the perception server listens on %s port %d", binding.host, port)
     try:
@@ -26,22 +42,29 @@ async def serve(binding: ServerBinding, authorizer: RobotAuthorizer, stop: async
         _LOG.info("the perception server stopped")
 
 
-async def _serve_until_signal(binding: ServerBinding, authorizer: RobotAuthorizer) -> None:
+async def _serve_until_signal(
+    network: DrSpaamNetwork, binding: ServerBinding, authorizer: RobotAuthorizer
+) -> None:
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for stop_signal in _STOP_SIGNALS:
         loop.add_signal_handler(stop_signal, stop.set)
-    await serve(binding, authorizer, stop)
+    await serve(network, binding, authorizer, stop)
 
 
 def main() -> None:
     """Read the settings from the environment and serve until a stop signal.
 
     Raises:
-        ValueError: A setting cannot be used. The server does not start.
+        ValueError: A setting or the weights file cannot be used. The server does not start.
     """
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    asyncio.run(_serve_until_signal(read_binding(os.environ), read_authorizer(os.environ)))
+    binding = read_binding(os.environ)
+    authorizer = read_authorizer(os.environ)
+    torch.set_num_threads(_INFERENCE_THREADS)
+    network = DrSpaamLoader(read_weights_path(os.environ)).load()
+
+    asyncio.run(_serve_until_signal(network, binding, authorizer))
 
 
 if __name__ == "__main__":
