@@ -16,6 +16,13 @@ ON_WALL = PersonCandidate((3000.0, 0.0), 0.99)
 IN_OPEN_SPACE = PersonCandidate((1500.0, 0.0), 0.95)
 ALSO_IN_OPEN_SPACE = PersonCandidate((1500.0, 700.0), 0.91)
 
+# The geometry of a follow in the simulator that ended AMBIGUOUS with one person in the room. Six
+# of the 55 points near the wall detection were on the near leg of the target.
+BESIDE_TARGET_ON_WALL_MM = (2813.0, 0.0)
+TARGET_MM = (2428.0, 345.0)
+WALL_POINTS = tuple((3000, 10 * index) for index in range(-24, 25))
+NEAR_LEG_OF_TARGET = tuple((2577, 190 + 5 * index) for index in range(6))
+
 # The size of the simulator map.
 MAP_POINT_COUNT = 16_371
 SCAN_POINT_COUNT = 541
@@ -90,6 +97,45 @@ def test_wall_point_at_the_far_side_of_the_reach_still_counts():
 def test_person_with_no_scan_point_near_is_kept():
     """Nothing shows that the map explains this person."""
     assert detect([ON_WALL], ()) == (ON_WALL,)
+
+
+@pytest.mark.parametrize(("target_score", "wall_score"), [(1.0, 0.92), (0.92, 1.0)])
+def test_leg_of_another_person_does_not_keep_a_wall(target_score, wall_score):
+    """The detector often gives a wall the same score as a person, so the score must not decide."""
+    target = PersonCandidate(TARGET_MM, target_score)
+    wall = PersonCandidate(BESIDE_TARGET_ON_WALL_MM, wall_score)
+
+    assert detect([target, wall], WALL_POINTS + NEAR_LEG_OF_TARGET) == (target,)
+    assert detect([wall, target], WALL_POINTS + NEAR_LEG_OF_TARGET) == (target,)
+
+
+def test_leg_nearer_to_the_wall_detection_still_keeps_it():
+    """A known limit: in a long step, a leg can be nearer to the false person than to its own."""
+    target = PersonCandidate(TARGET_MM, 1.0)
+    wall = PersonCandidate(BESIDE_TARGET_ON_WALL_MM, 0.92)
+    far_leg = tuple((2650, 120 + 5 * index) for index in range(6))
+
+    assert detect([target, wall], WALL_POINTS + far_leg) == (target, wall)
+
+
+def test_two_persons_near_a_wall_are_each_kept_by_their_own_leg():
+    """Each leg is within 350 mm of both persons, but counts only for its own.
+
+    A leg has 10 points, as many as 100 mm of the wall. With 5 points the first person has fewer
+    than 10% of its points off the map and is dropped.
+    """
+    people = (PersonCandidate((2800.0, 0.0), 1.0), PersonCandidate((2800.0, 500.0), 0.92))
+    wall = tuple((3000, 10 * index) for index in range(-20, 71))
+    legs = tuple((2700, y + 5 * index) for y in (165, 290) for index in range(10))
+
+    assert detect(people, wall + legs) == people
+
+
+def test_wall_with_all_its_points_nearer_to_another_is_dropped():
+    """Without points of its own, all points near the detection decide."""
+    beside = PersonCandidate((2990.0, 0.0), 0.95)
+
+    assert detect([ON_WALL, beside], ((2990, 0), (2990, 10))) == ()
 
 
 def test_detector_reads_the_unchanged_scan():

@@ -411,15 +411,21 @@ it means that the server did not end the call: the client left, or the call fail
 
 The network can report a wall or a door frame as a person. With `NUUOPS_PERCEPTION_MAP` the
 server drops a person if fewer than 10% of the scan points within 350 mm of it are more than
-200 mm from a map point. The map must be the one that the laser poses refer to. The server
-writes to the log at the start if the filter is on. Without the variable nothing is dropped.
+200 mm from a map point. A point counts only for the nearest person, so a leg near a real
+person does not keep a false person on the wall beside them. The false person can still stay
+if a leg is nearer to it, as in a long step, or if the detector misses the real person in
+that scan. The map must be the one that the laser poses refer to. The server writes to the
+log at the start if the filter is on. Without the variable nothing is dropped.
 
-Use the filter only with the simulator. It can also drop a real person near a wall. If that is
-a second person close to the target, the session does not end with `AMBIGUOUS`. In a test with
-simulator scans and a computed two-leg person, the filter kept 82% of the detections at 120 to
-200 mm from a wall, 92% at 200 to 300 mm and all from 300 mm. A pose error of more than about
-100 mm lets false persons through again. Before use on a real robot, test it with recordings
-of real people near walls.
+Use the filter only with the simulator. It can also drop a real person near a wall. If that
+is a second person close to the target, the session does not end with `AMBIGUOUS`. In a test
+with simulator scans and a computed two-leg person, the filter kept 82% of the detections at
+120 to 200 mm from a wall, 92% at 200 to 300 mm and all from 300 mm. With two computed
+persons 500 to 650 mm apart at 150 to 400 mm from a wall, it kept 103 of 113 detections (96
+scans at 4 places). A person at 150 to 200 mm can be dropped beside another person or beside a
+false person, because the other one takes some of the points. A pose error of more than
+about 100 mm lets false persons through again. Before use on a real robot, test it with
+recordings of real people near walls.
 
 ## Diagnostics
 
