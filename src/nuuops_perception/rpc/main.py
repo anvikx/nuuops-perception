@@ -43,7 +43,8 @@ async def serve(
     """
     server = PerceptionServer(network, binding, authorizer, map_points_mm=map_points_mm)
     port = await server.start()
-    _LOG.info("the perception server listens on %s port %d", binding.host, port)
+    security = "without TLS" if binding.tls is None else "with TLS"
+    _LOG.info("the perception server listens on %s port %d %s", binding.host, port, security)
     try:
         await stop.wait()
     finally:
@@ -87,7 +88,9 @@ def main() -> None:
     authorizer = read_authorizer(os.environ)
     map_points_mm = _read_map_points_mm()
     torch.set_num_threads(_INFERENCE_THREADS)
-    network = DrSpaamLoader(read_weights_path(os.environ)).load()
+    weights_path = read_weights_path(os.environ)
+    network = DrSpaamLoader(weights_path).load()
+    _LOG.info("the network is loaded from %s", weights_path)
 
     asyncio.run(_serve_until_signal(network, binding, authorizer, map_points_mm))
 

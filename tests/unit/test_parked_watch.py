@@ -17,6 +17,7 @@ from nuuops_perception.tracking.stone_soup_tracker import StoneSoupTracker
 PLACE = ParkedPlace("nuusku", "stop-1")
 CHAIR = (2300, 300)
 LEARNING_SCANS = 3
+GAP_MS = 600
 LEARNING = TargetObservation(TargetStatus.ACQUIRING, search_state=SearchState.LEARNING)
 IN_TOLERANCE = LaserPose(30, 0, 0.3)
 MOVED = LaserPose(60, 0, 0.0)
@@ -209,3 +210,53 @@ def test_ambiguous_end_logs_the_persons_near_the_target(harness, caplog):
 
     assert "(2000, -2) score 0.95" in caplog.text
     assert "(2000, 598) score 0.95" in caplog.text
+
+
+def test_learned_surroundings_are_logged_once(harness, caplog):
+    with caplog.at_level("INFO"):
+        harness.learn()
+        harness.see()
+        harness.see()
+
+    assert [record.getMessage() for record in caplog.records] == [
+        "robot nuusku: the surroundings of 'stop-1' are learned"
+    ]
+
+
+def test_reused_surroundings_are_logged(harness, caplog):
+    harness.learn()
+    harness.see()
+    harness.watch()
+
+    with caplog.at_level("INFO"):
+        harness.see()
+        harness.see()
+
+    assert [record.getMessage() for record in caplog.records] == [
+        "robot nuusku: the surroundings of 'stop-1' are known from an earlier watch"
+    ]
+
+
+def test_lost_target_is_logged_with_the_time_without_a_match(harness, caplog):
+    harness.session.confirm(harness.watched_proposal().candidate_id)
+
+    with caplog.at_level("INFO"):
+        while harness.see().status is TargetStatus.LOCKED:
+            pass
+
+    assert [record.getMessage() for record in caplog.records] == [
+        f"the target had no match for {3 * PERIOD_MS} ms"
+    ]
+
+
+def test_gap_in_the_scans_is_logged(harness, caplog):
+    harness.see()
+    frame = harness.frame()
+    late = replace(frame, elapsed_ns=frame.elapsed_ns + GAP_MS * MS)
+
+    with caplog.at_level("INFO"):
+        assert harness.session.observe(late).status is TargetStatus.STALE
+
+    assert [record.getMessage() for record in caplog.records] == [
+        f"the scans have a gap of {GAP_MS + PERIOD_MS} ms"
+    ]

@@ -5,6 +5,7 @@ import pytest
 from test_track_call import (
     CREATED_NS,
     MISS_TOLERANCE_NS,
+    POSE,
     ROBOT,
     SCAN_PERIOD_NS,
     STALE_TIMEOUT_NS,
@@ -23,6 +24,8 @@ from nuuops_perception.rpc.client_event_checker import ClientEventChecker
 from nuuops_perception.rpc.limits import CALL_LIMIT_NS, CONFIRM_LIMIT_NS
 from nuuops_perception.wire.v1 import perception_pb2 as pb
 
+SLOW_CORE_NS = 260_000_000
+UNANSWERED_NS = 169_000_000
 LAST_SCAN_IN_TIME = (CALL_LIMIT_NS + CONFIRM_LIMIT_NS) // SCAN_PERIOD_NS
 
 
@@ -198,20 +201,87 @@ def test_search_without_a_state_is_a_defect_of_the_core(bench):
         bench.see(lambda _frame: TargetObservation(TargetStatus.ACQUIRING))
 
 
+def logged(caplog):
+    return [record.getMessage().removeprefix("robot nuusku: ") for record in caplog.records]
+
+
+def test_start_of_a_watch_is_logged_with_its_place(session, caplog):
+    with caplog.at_level("INFO"):
+        WatchBench(session)
+
+    assert logged(caplog) == ["a watch at 'stop-1' starts, within 400 mm of (1600, 0)"]
+
+
+def test_start_of_an_attempt_is_logged(session, caplog):
+    with caplog.at_level("INFO"):
+        Bench(session).open()
+
+    assert logged(caplog) == ["an attempt starts, within 400 mm of (1600, 0)"]
+
+
 def test_lock_and_end_are_logged(bench, caplog):
     with caplog.at_level("INFO"):
         bench.see(proposal)
+        bench.see(proposal, 2)
         bench.request()
         bench.confirm()
-        bench.see(locked, 2)
-        bench.see(lambda _frame: TargetObservation(TargetStatus.LOST), 3)
+        bench.see(locked, 3)
+        bench.see(lambda _frame: TargetObservation(TargetStatus.LOST), 4)
         bench.call.close()
 
-    messages = [record.getMessage() for record in caplog.records]
-    assert messages == [
-        "robot nuusku: the target abc is locked",
-        "robot nuusku: the call ended with LOST",
+    assert logged(caplog) == [
+        "the candidate abc is at (1600, 0)",
+        "the confirmation of 'abc' is requested",
+        "the target abc is locked",
+        "the call ended with LOST",
+        "answered scans: 4, slowest 0 ms",
     ]
+
+
+def test_dropped_candidate_is_logged_once_with_what_the_search_sees(bench, caplog):
+    bench.see(proposal)
+
+    with caplog.at_level("INFO"):
+        bench.see(nobody, 2)
+        bench.see(nobody, 3)
+
+    assert logged(caplog) == ["the candidate abc is dropped, the search sees NOBODY"]
+
+
+def test_changed_candidate_is_logged(bench, caplog):
+    bench.see(proposal)
+
+    with caplog.at_level("INFO"):
+        bench.see(lambda frame: proposal(frame, "xyz"), 2)
+
+    assert logged(caplog) == ["the candidate xyz is at (1600, 0)"]
+
+
+def test_confirmation_that_locks_nothing_is_logged(bench, caplog):
+    bench.see(proposal)
+
+    with caplog.at_level("INFO"):
+        bench.confirm()
+        bench.see(proposal, 2)
+
+    assert logged(caplog) == ["the confirmation of 'abc' locked nothing"]
+
+
+def test_withdrawn_request_is_logged(bench, caplog):
+    bench.see(proposal)
+    bench.request()
+
+    with caplog.at_level("INFO"):
+        bench.withdraw()
+
+    assert logged(caplog) == ["the request to confirm is withdrawn"]
+
+
+def test_text_of_the_client_cannot_add_a_log_line(bench, caplog):
+    with caplog.at_level("INFO"):
+        bench.confirm("abc\nforged")
+
+    assert logged(caplog) == [r"the confirmation of 'abc\nforged' locked nothing"]
 
 
 def test_expiry_is_logged_with_its_reason(bench, caplog):
@@ -219,9 +289,7 @@ def test_expiry_is_logged_with_its_reason(bench, caplog):
         bench.call.expire(bench.now_ns + STALE_TIMEOUT_NS)
         bench.call.close()
 
-    assert [record.getMessage() for record in caplog.records] == [
-        "robot nuusku: the call ended with STALE"
-    ]
+    assert logged(caplog) == ["the call ended with STALE", "answered scans: 0"]
 
 
 def test_call_that_the_client_leaves_is_logged(bench, caplog):
@@ -229,9 +297,30 @@ def test_call_that_the_client_leaves_is_logged(bench, caplog):
         bench.call.close()
         bench.call.close()
 
-    assert [record.getMessage() for record in caplog.records] == [
-        "robot nuusku: the call closed with no terminal observation"
+    assert logged(caplog) == [
+        "the call closed with no terminal observation",
+        "answered scans: 0",
     ]
+
+
+def test_scan_that_still_runs_at_the_end_is_logged(bench, caplog):
+    """A client that leaves during a slow detection must be visible in the log."""
+
+    def slow(frame):
+        bench.now_ns += SLOW_CORE_NS
+        return nobody(frame)
+
+    bench.see(slow)
+    frame = pb.ScanFrame(sequence=2, elapsed_ns=2 * SCAN_PERIOD_NS, laser_pose=POSE)
+    bench.call.begin(pb.ClientEvent(request_id=3, scan=frame), bench.now_ns)
+    bench.now_ns += UNANSWERED_NS
+
+    with caplog.at_level("INFO"):
+        bench.call.close()
+
+    assert logged(caplog)[-1] == (
+        "answered scans: 1, slowest 260 ms, one without an answer after 169 ms"
+    )
 
 
 def checker(watch=None):

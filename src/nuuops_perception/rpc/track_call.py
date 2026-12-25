@@ -5,6 +5,8 @@ from collections.abc import Callable
 
 import grpc
 
+from nuuops_perception.model.acquisition_zone import AcquisitionZone
+from nuuops_perception.model.parked_place import ParkedPlace
 from nuuops_perception.model.target_observation import TargetObservation
 from nuuops_perception.model.target_status import TargetStatus
 from nuuops_perception.rpc.call_deadlines import CallDeadlines
@@ -15,6 +17,7 @@ from nuuops_perception.rpc.confirmation_request import ConfirmationRequest
 from nuuops_perception.rpc.core_answer import CoreAnswer
 from nuuops_perception.rpc.observation_encoder import encode_expiry, encode_observation
 from nuuops_perception.rpc.robot_slots import RobotSlots
+from nuuops_perception.rpc.scan_timing import ScanTiming
 from nuuops_perception.rpc.wire_decoder import decode_place, decode_scan, decode_zone
 from nuuops_perception.service.perception_session import PerceptionSession
 from nuuops_perception.wire.v1 import perception_pb2 as pb
@@ -55,6 +58,10 @@ class TrackCall:
         self._request_id = 0
         # The scan that the request in progress brought and that is a new measurement.
         self._scan_sequence: int | None = None
+        self._scan_timing = ScanTiming()
+        # The candidate that the request in progress confirms, and the one of the last reply.
+        self._confirming_id: str | None = None
+        self._proposed_id: str | None = None
         self._is_locked = False
         self._is_ended = False
 
@@ -74,6 +81,7 @@ class TrackCall:
         """
         self._request_id = event.request_id
         self._scan_sequence = None
+        self._confirming_id = None
 
         payload = event.WhichOneof("payload")
         match payload:
@@ -90,9 +98,12 @@ class TrackCall:
                 stream_id = self._stream_id
                 return self._timed(lambda: session.interrupt(stream_id))
             case "request_confirmation":
-                self._confirmation.open(event.request_confirmation.candidate_id, receipt_ns)
+                candidate_id = event.request_confirmation.candidate_id
+                self._confirmation.open(candidate_id, receipt_ns)
+                self._log(f"the confirmation of {candidate_id!r} is requested")
             case "withdraw_confirmation":
                 self._confirmation.withdraw()
+                self._log("the request to confirm is withdrawn")
             case _:
                 msg = f"no core job for the payload {payload}"
                 raise RuntimeError(msg)
@@ -116,7 +127,10 @@ class TrackCall:
         ):
             msg = "a watch needs the search state of each search"
             raise ValueError(msg)
+        if self._scan_sequence is not None:
+            self._scan_timing.answered(answer.processing_ns)
         self._mirror(observation, now_ns)
+        self._log_candidate(observation)
 
         if observation.status in _ACTIVE:
             expired = self.expire(now_ns)
@@ -163,6 +177,7 @@ class TrackCall:
 
         if not self._is_ended:
             self._log("the call closed with no terminal observation")
+        self._log(self._scan_timing.summary(self._clock_ns()))
 
         robot_id, claim = self._slot
         self._slot = None
@@ -184,6 +199,7 @@ class TrackCall:
         place = decode_place(acquire)
         self._kind = CallKind.ATTEMPT if place is None else CallKind.WATCH
         self._deadlines.opened(receipt_ns, acquire.stale_timeout_ns, self._kind)
+        self._log_start(zone, place)
 
         if place is None:
             return self._timed(lambda: session.acquire(stream_id, zone))
@@ -191,6 +207,7 @@ class TrackCall:
 
     def _begin_confirm(self, candidate_id: str, receipt_ns: int) -> CoreJob:
         session = self._open_session()
+        self._confirming_id = candidate_id
         # Without an open request the operator did not see this candidate, so nothing locks.
         if self._kind is CallKind.WATCH and not self._confirmation.allows(candidate_id, receipt_ns):
             return self._timed(session.current)
@@ -208,6 +225,7 @@ class TrackCall:
             return self._timed(session.current)
 
         self._scan_sequence = scan.sequence
+        self._scan_timing.received(receipt_ns)
         frame = decode_scan(scan, self._stream_id)
         age_at_send_ns = scan.age_at_send_ns
         clock_ns = self._clock_ns
@@ -253,6 +271,33 @@ class TrackCall:
                     self._log(f"the target {observation.candidate_id} is locked")
             case _:
                 pass
+
+    def _log_start(self, zone: AcquisitionZone, place: ParkedPlace | None) -> None:
+        kind = "an attempt" if place is None else f"a watch at {place.place_id!r}"
+        x_mm, y_mm = zone.center_mm
+        self._log(f"{kind} starts, within {zone.radius_mm:.0f} mm of ({x_mm:.0f}, {y_mm:.0f})")
+
+    def _log_candidate(self, observation: TargetObservation) -> None:
+        """Log a new or dropped candidate and a confirmation without effect.
+
+        The search states get no lines of their own, because they can change with each scan.
+        """
+        if self._confirming_id is not None and observation.status is not TargetStatus.LOCKED:
+            self._log(f"the confirmation of {self._confirming_id!r} locked nothing")
+
+        is_proposal = observation.status is TargetStatus.AWAITING_CONFIRMATION
+        proposed_id = observation.candidate_id if is_proposal else None
+        if proposed_id == self._proposed_id:
+            return
+
+        if proposed_id is not None and observation.position_mm is not None:
+            x_mm, y_mm = observation.position_mm
+            self._log(f"the candidate {proposed_id} is at ({x_mm:.0f}, {y_mm:.0f})")
+        elif observation.status is TargetStatus.ACQUIRING:
+            state = observation.search_state
+            seen = "" if state is None else f", the search sees {state.name}"
+            self._log(f"the candidate {self._proposed_id} is dropped{seen}")
+        self._proposed_id = proposed_id
 
     def _end(self, reason: str) -> None:
         self._is_ended = True

@@ -69,6 +69,12 @@ class PerceptionService(pb_grpc.PerceptionServicer):
                 await self._send(reply, context)
         except CallRefusedError as refused:
             refusal = refused
+            _LOG.warning(
+                "a Track call from %s is refused with %s: %s",
+                context.peer(),
+                refused.code.name,
+                refused.detail,
+            )
         # Each failure of the core must close the call, and its text can hold internal
         # state, so the client gets only the status. A cancelled call is no Exception.
         except Exception:  # noqa: BLE001

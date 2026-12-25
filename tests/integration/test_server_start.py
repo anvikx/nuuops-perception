@@ -114,7 +114,7 @@ async def track_and_cancel(port):
         return [reply.observation.status for reply in replies]
 
 
-def test_server_serves_the_real_core_until_it_is_told_to_stop():
+def test_server_serves_the_real_core_until_it_is_told_to_stop(caplog):
     port = free_port()
 
     async def scenario():
@@ -128,7 +128,9 @@ def test_server_serves_the_real_core_until_it_is_told_to_stop():
         await asyncio.wait_for(serving, EXIT_TIMEOUT_S)
         return statuses
 
-    assert asyncio.run(scenario()) == TRACK_AND_CANCEL_STATUSES
+    with caplog.at_level("INFO"):
+        assert asyncio.run(scenario()) == TRACK_AND_CANCEL_STATUSES
+    assert f"listens on {LOOPBACK} port {port} without TLS" in caplog.text
     # The port is free again, so the server released it.
     with socket.socket() as probe:
         probe.bind((LOOPBACK, port))
@@ -227,22 +229,26 @@ async def see_one_point(port):
 
 
 def run_until_stop_signal(program_command, settings):
-    """Start the program, use it as a client and stop it. Return the statuses and its output."""
+    """Use the program as a client and stop it. Return the statuses, its output and its log."""
     port = free_port()
     environment = os.environ | {PORT_VARIABLE: str(port), PLAINTEXT_ROBOTS_VARIABLE: ROBOT}
     program = subprocess.Popen(  # noqa: S603  # No outside argument.
-        program_command, env=environment | settings, stdout=subprocess.PIPE, text=True
+        program_command,
+        env=environment | settings,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
     )
     try:
         statuses = asyncio.run(track_and_cancel(port))
         program.terminate()
-        output, _ = program.communicate(timeout=EXIT_TIMEOUT_S)
+        output, log = program.communicate(timeout=EXIT_TIMEOUT_S)
 
         assert program.returncode == 0
     finally:
         program.kill()
         program.communicate(timeout=EXIT_TIMEOUT_S)
-    return statuses, output
+    return statuses, output, log
 
 
 @pytest.mark.parametrize("map_content", ["", "2D-Map-Ex4\nNumPoints: 1\nDATA\n0 0\n"])
@@ -256,15 +262,16 @@ def test_program_serves_with_its_thread_count_and_exits_on_a_stop_signal(tmp_pat
         MAP_VARIABLE: str(map_path) if map_content else "",
     }
 
-    statuses, output = run_until_stop_signal(PROGRAM_WITHOUT_WEIGHTS, settings)
+    statuses, output, log = run_until_stop_signal(PROGRAM_WITHOUT_WEIGHTS, settings)
 
     assert statuses == TRACK_AND_CANCEL_STATUSES
     assert output.split() == [str(_INFERENCE_THREADS)]
+    assert f"the network is loaded from {weights_path}" in log
 
 
 @needs_weights
 def test_program_serves_with_the_real_weights():
-    statuses, _ = run_until_stop_signal(PROGRAM, {})
+    statuses, _, _ = run_until_stop_signal(PROGRAM, {})
 
     assert statuses == TRACK_AND_CANCEL_STATUSES
 

@@ -550,9 +550,12 @@ def test_scan_before_the_acquisition_is_refused(session):
     play(scenario, session)
 
 
-def test_robot_that_the_configuration_does_not_allow_is_refused(session):
+def test_robot_that_the_configuration_does_not_allow_is_refused(session, caplog):
     async def scenario(stage):
         assert await stage.open_code(robot_id="other") is grpc.StatusCode.PERMISSION_DENIED
         assert stage.session.acquired == []
 
     play(scenario, session)
+
+    # The client gets the refusal, but the operator of the server sees only the log.
+    assert "refused with PERMISSION_DENIED: the caller is not allowed for this robot" in caplog.text

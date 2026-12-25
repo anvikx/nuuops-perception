@@ -35,6 +35,9 @@ class CallDouble:
     def auth_context(self):
         return {TRANSPORT_KEY: [b"insecure"]}
 
+    def peer(self):
+        return "ipv4:127.0.0.1:50000"
+
     async def write(self, reply):
         if self.is_deaf:
             await asyncio.Event().wait()

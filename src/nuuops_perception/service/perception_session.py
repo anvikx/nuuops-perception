@@ -35,6 +35,7 @@ MIN_STABLE_FRAMES = 3
 STABLE_RADIUS_MM = 150.0
 # Bounds the log line of an ambiguous end.
 MAX_LOGGED_PERSONS = 5
+_NS_PER_MS = 1_000_000
 
 _LOG = logging.getLogger(__name__)
 
@@ -241,6 +242,7 @@ class PerceptionSession:
         # Scans delivered in a burst can hide a gap in the stream.
         gap_ns = 0 if last_elapsed_ns is None else frame.elapsed_ns - last_elapsed_ns
         if gap_ns >= self._stale_timeout_ns:
+            _LOG.info("the scans have a gap of %d ms", gap_ns // _NS_PER_MS)
             self._finish(TargetStatus.STALE)
 
         self._expire()
@@ -310,6 +312,12 @@ class PerceptionSession:
 
         foreground = background.extract_foreground(frame)
         if foreground is not None:
+            if self._backgrounds.recall(self._place, frame.laser_pose) is not background:
+                _LOG.info(
+                    "robot %s: the surroundings of %r are learned",
+                    self._place.robot_id,
+                    self._place.place_id,
+                )
             self._backgrounds.keep(background)
         return foreground
 
@@ -324,6 +332,12 @@ class PerceptionSession:
         background = self._backgrounds.recall(place, pose)
         if background is None:
             background = PlaceBackground(place, pose, self._background_duration_ns)
+        else:
+            _LOG.info(
+                "robot %s: the surroundings of %r are known from an earlier watch",
+                place.robot_id,
+                place.place_id,
+            )
         self._place_background = background
         return background
 
@@ -369,6 +383,8 @@ class PerceptionSession:
             self._log_nearest(candidates)
             raise
         if candidate_id is None or not is_followed:
+            unmatched_ns = frame.elapsed_ns - self._matched_elapsed_ns
+            _LOG.info("the target had no match for %d ms", unmatched_ns // _NS_PER_MS)
             self._finish(TargetStatus.LOST)
             return
 

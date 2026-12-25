@@ -379,8 +379,21 @@ The two movement limits are estimates and are not measured on the LD-90. The ser
 a change of the surroundings at the same place: an object that was moved after the learning can
 be seen as a person, until the client sends a new `parked_place_id`.
 
-The log has a line for each lock and for the end of each call with its reason. For `AMBIGUOUS` it
-also has the position and the score of the nearest persons.
+### Log
+
+The server writes its log to the standard error output. It has lines for:
+
+* The start: the wall filter, the weights file, the address and if TLS is on.
+* Each call: its start with the zone, each new or dropped candidate, each request to confirm, the
+  lock, and the end with its reason.
+* The surroundings of a watch: learned, or known from an earlier watch.
+* The cause of an end: the time without a match, the gap in the scans, or for `AMBIGUOUS` the
+  position and the score of the nearest persons.
+* Each refused call, with its gRPC status.
+
+The last line of a call shows the speed of the server, for example `answered scans: 120, slowest
+260 ms, one without an answer after 169 ms`. `the call closed with no terminal observation` before
+it means that the server did not end the call: the client left, or the call failed or was refused.
 
 ### Wall filter
 
