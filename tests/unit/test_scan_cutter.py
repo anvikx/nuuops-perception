@@ -8,19 +8,41 @@ from nuuops_perception.detection.beam_grid import BEAM_COUNT
 from nuuops_perception.detection.scan_cutter import CUTOUT_POINTS, ScanCutter
 
 MAX_DIFFERENCE = 1e-4
-
+ONE_ULP_DOWN = -np.inf
+ONE_ULP_UP = np.inf
 
 CLOSE_SCAN_INDEXES = range(5, 10)
 
 
-def test_matches_original(reference_data):
+def cut_with_shifted_arctan(monkeypatch, ranges, angles, direction):
+    """Cut the scan with each arctan value moved by 1 ulp."""
+    arctan = np.arctan
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            np, "arctan", lambda reach: np.nextafter(arctan(reach), np.float32(direction))
+        )
+        return ScanCutter().cut(ranges, angles).numpy()
+
+
+def test_matches_original(reference_data, monkeypatch):
+    """The reference comes from macOS. NumPy arctan can differ from it by 1 ulp on Linux.
+
+    That moves an index across a tie of the area average, which then reads another beam. So
+    each value must be the one that the original gives for an arctan within 1 ulp.
+    """
     angles = torch.from_numpy(reference_data["beam_angles"])
 
-    for ranges, expected in zip(reference_data["ranges"], reference_data["cutouts"], strict=True):
-        cutouts = ScanCutter().cut(torch.from_numpy(ranges), angles)
+    for scan, expected in zip(reference_data["ranges"], reference_data["cutouts"], strict=True):
+        ranges = torch.from_numpy(scan)
+        cutouts = ScanCutter().cut(ranges, angles)
+        shifted = [
+            cut_with_shifted_arctan(monkeypatch, ranges, angles, direction)
+            for direction in (ONE_ULP_DOWN, ONE_ULP_UP)
+        ]
 
         assert cutouts.shape == (BEAM_COUNT, CUTOUT_POINTS)
-        assert np.abs(cutouts.numpy() - expected).max() < MAX_DIFFERENCE
+        differences = np.abs(np.stack([cutouts.numpy(), *shifted]) - expected)
+        assert differences.min(axis=0).max() < MAX_DIFFERENCE
 
 
 def test_cutout_is_centred_on_the_range_and_scaled_by_the_depth():
