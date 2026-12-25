@@ -138,7 +138,8 @@ class PerceptionService(pb_grpc.PerceptionServicer):
 
     async def _answer(self, call: TrackCall, job: CoreJob) -> pb.ServerEvent:
         """Run the job and return its reply, or the terminal event of a limit reached first."""
-        # A scan that was too old at receipt ends the call here, and its job does not start.
+        # A scan that was too old at receipt ends the call here, and its job does not start. In
+        # a watch before the lock such a scan does not end the call.
         expired = call.expire(self._clock_ns())
         if expired is not None:
             return expired

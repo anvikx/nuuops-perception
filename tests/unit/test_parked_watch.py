@@ -18,6 +18,9 @@ PLACE = ParkedPlace("nuusku", "stop-1")
 CHAIR = (2300, 300)
 LEARNING_SCANS = 3
 GAP_MS = 600
+STALE_MS = 500
+LATE_MS = 600
+UNSTABLE = TargetObservation(TargetStatus.ACQUIRING, search_state=SearchState.ONE_UNSTABLE)
 LEARNING = TargetObservation(TargetStatus.ACQUIRING, search_state=SearchState.LEARNING)
 IN_TOLERANCE = LaserPose(30, 0, 0.3)
 MOVED = LaserPose(60, 0, 0.0)
@@ -48,6 +51,19 @@ class WatchHarness(Harness):
     def learn(self, *people):
         for _ in range(LEARNING_SCANS):
             assert self.see(*people) == LEARNING
+
+    def see_late(self, *people):
+        """Process a scan whose detection takes longer than the scan stays fresh."""
+        self.detector_delay_ns = LATE_MS * MS
+        try:
+            return self.see(*people)
+        finally:
+            self.detector_delay_ns = 0
+
+    def see_after_gap(self, *people):
+        """Process a scan that came at once, but that is late in the time of the stream."""
+        frame = self.frame(*people)
+        return self.session.observe(replace(frame, elapsed_ns=frame.elapsed_ns + GAP_MS * MS))
 
     def watched_proposal(self):
         self.learn()
@@ -179,11 +195,93 @@ def test_lock_does_not_check_the_pose(harness):
     assert harness.see_from(MOVED, AHEAD).status is TargetStatus.LOCKED
 
 
-def test_missing_scans_end_the_watch(harness):
-    harness.learn()
-    harness.now_ns += 500 * MS
+def test_missing_scans_drop_the_candidate_only(harness):
+    """The caller knows if it waits for a scan or for the core, so the caller ends the watch."""
+    harness.watched_proposal()
+    harness.now_ns += STALE_MS * MS
 
-    assert harness.session.current() == TargetObservation(TargetStatus.STALE)
+    assert harness.session.current() == UNSTABLE
+    assert harness.session.current() == UNSTABLE
+
+
+def see_old(harness, *people):
+    return harness.session.observe(harness.frame(*people), age_ns=STALE_MS * MS)
+
+
+@pytest.mark.parametrize(
+    "see", [WatchHarness.see_late, WatchHarness.see_after_gap, see_old], ids=["slow", "gap", "old"]
+)
+def test_late_scan_drops_the_candidate_and_the_watch_goes_on(harness, see):
+    old_id = harness.watched_proposal().candidate_id
+
+    assert see(harness, AHEAD) == UNSTABLE
+    assert harness.session.confirm(old_id) == UNSTABLE
+
+
+@pytest.mark.parametrize("see", [WatchHarness.see_late, see_old], ids=["slow", "old"])
+def test_next_fresh_scans_give_a_new_candidate(harness, see):
+    old_id = harness.watched_proposal().candidate_id
+    see(harness, AHEAD)
+
+    # The late scan is no evidence, so the person must be stable from the start again.
+    assert harness.see(AHEAD) == UNSTABLE
+    assert harness.see(AHEAD) == UNSTABLE
+    proposed = harness.see(AHEAD)
+
+    assert proposed.status is TargetStatus.AWAITING_CONFIRMATION
+    assert proposed.candidate_id != old_id
+
+
+def test_late_scan_tells_what_the_search_sees_and_keeps_the_background(harness):
+    harness.learn(CHAIR)
+
+    assert harness.see_late(CHAIR).search_state is SearchState.NOBODY
+    assert harness.see_late(CHAIR, (2000, -400), (2000, 400)).search_state is SearchState.SEVERAL
+    assert harness.see(CHAIR).search_state is SearchState.NOBODY
+
+
+def test_late_scan_does_not_stop_the_learning(harness):
+    assert see_old(harness) == LEARNING
+    assert harness.see() == LEARNING
+
+
+def test_candidate_of_an_old_scan_cannot_be_locked(harness):
+    candidate_id = harness.watched_proposal().candidate_id
+    harness.now_ns += STALE_MS * MS
+
+    assert harness.session.confirm(candidate_id) == UNSTABLE
+
+
+@pytest.mark.parametrize(
+    "see", [WatchHarness.see_late, WatchHarness.see_after_gap, see_old], ids=["slow", "gap", "old"]
+)
+def test_late_scan_ends_a_locked_target(harness, see):
+    harness.session.confirm(harness.watched_proposal().candidate_id)
+
+    assert see(harness, AHEAD) == TargetObservation(TargetStatus.STALE)
+
+
+def test_dropped_candidate_is_logged_with_the_time_of_its_scan(harness, caplog):
+    harness.watched_proposal()
+
+    with caplog.at_level("INFO"):
+        harness.see_late(AHEAD)
+        harness.see_late(AHEAD)
+
+    assert [record.getMessage() for record in caplog.records] == [
+        f"the candidate is too old: its scan is {LATE_MS} ms old, the search took {LATE_MS} ms"
+    ]
+
+
+def test_gap_that_drops_a_candidate_is_logged(harness, caplog):
+    harness.watched_proposal()
+
+    with caplog.at_level("INFO"):
+        harness.see_after_gap(AHEAD)
+
+    assert [record.getMessage() for record in caplog.records] == [
+        f"the scans have a gap of {GAP_MS + PERIOD_MS} ms"
+    ]
 
 
 @pytest.mark.parametrize("status", [TargetStatus.IDLE, TargetStatus.LOST])
@@ -237,25 +335,31 @@ def test_reused_surroundings_are_logged(harness, caplog):
     ]
 
 
-def test_lost_target_is_logged_with_the_time_without_a_match(harness, caplog):
+@pytest.mark.parametrize(
+    ("people", "seen"),
+    [
+        ((), "Nearest of 0 persons: none"),
+        (((3500, 0),), "Nearest of 1 persons: (3500, -2) score 0.95"),
+    ],
+)
+def test_lost_target_is_logged_with_what_the_detector_saw(harness, caplog, people, seen):
+    """The log must tell a person that was not detected from one that did not match."""
     harness.session.confirm(harness.watched_proposal().candidate_id)
 
     with caplog.at_level("INFO"):
-        while harness.see().status is TargetStatus.LOCKED:
+        while harness.see(*people).status is TargetStatus.LOCKED:
             pass
 
     assert [record.getMessage() for record in caplog.records] == [
-        f"the target had no match for {3 * PERIOD_MS} ms"
+        f"the target had no match for {3 * PERIOD_MS} ms, expected near (2000, -2). {seen}"
     ]
 
 
-def test_gap_in_the_scans_is_logged(harness, caplog):
-    harness.see()
-    frame = harness.frame()
-    late = replace(frame, elapsed_ns=frame.elapsed_ns + GAP_MS * MS)
+def test_gap_that_ends_a_target_is_logged(harness, caplog):
+    harness.session.confirm(harness.watched_proposal().candidate_id)
 
     with caplog.at_level("INFO"):
-        assert harness.session.observe(late).status is TargetStatus.STALE
+        assert harness.see_after_gap(AHEAD).status is TargetStatus.STALE
 
     assert [record.getMessage() for record in caplog.records] == [
         f"the scans have a gap of {GAP_MS + PERIOD_MS} ms"

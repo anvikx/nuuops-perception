@@ -49,7 +49,10 @@ message AcquireTarget {
   // Label that correlates client and server logs. Frames do not repeat it.
   optional int64 stream_id = 4;
 
-  // Longest age of the newest accepted scan before the target is STALE.
+  // Longest age of the newest accepted scan before the target is STALE. In a
+  // watch before the lock, an older scan drops only the candidate, and the
+  // reply is ACQUIRING. That watch ends with STALE when the server waits this
+  // long for a new scan, or has no answer 1.5 s after the receipt of an event.
   optional int64 stale_timeout_ns = 5;
 
   // Longest stream time without a measured match before the target is LOST.

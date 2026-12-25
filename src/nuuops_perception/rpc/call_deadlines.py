@@ -7,6 +7,7 @@ from nuuops_perception.rpc.limits import (
     CONFIRM_LIMIT_NS,
     LOCK_LIMIT_NS,
     OPEN_LIMIT_NS,
+    STUCK_CORE_LIMIT_NS,
 )
 
 
@@ -19,8 +20,14 @@ class CallDeadlines:
     measurement. No time of the client clock is compared with the server clock. The
     client sends only a duration (the age of the scan at send).
 
-    A watch has only the freshness limit until the lock. Its call limit counts from the
-    lock, and its time to confirm is not a limit of the call (see ConfirmationRequest).
+    A watch before the lock can wait for a slow core, because it controls no robot motion. So
+    its STALE limit does not count the age of a scan. It counts the time in which the call
+    waits for a new scan. While the core works, that time stops and STUCK_CORE_LIMIT_NS counts
+    instead. The core drops the candidate of an old scan. The lock starts the freshness
+    deadline of the last scan again.
+
+    A watch has no other limit until the lock. Its call limit counts from the lock, and its
+    time to confirm is not a limit of the call (see ConfirmationRequest).
 
     A reached limit is final. Each change takes the time of its event, and a change at or
     after a reached limit has no effect, so a late check cannot lose the reason of the
@@ -34,6 +41,11 @@ class CallDeadlines:
             CallExpiry.CALL_LIMIT: created_ns + CALL_LIMIT_NS,
         }
         self._stale_timeout_ns: int | None = None
+        # The end of the freshness of the last scan. A watch uses it only from the lock on.
+        self._fresh_until_ns = 0
+        # The rest of the wait for a scan while the core works. Only a watch before the lock
+        # has it.
+        self._scan_wait_left_ns: int | None = None
         self._last_scan: tuple[int, int] | None = None
         # Proposals stop at the lock or at the limit to lock, so the time for new entries
         # has a bound.
@@ -53,7 +65,8 @@ class CallDeadlines:
 
         del self._deadlines_ns[CallExpiry.OPEN]
         self._stale_timeout_ns = stale_timeout_ns
-        self._deadlines_ns[CallExpiry.STALE] = now_ns + stale_timeout_ns
+        self._fresh_until_ns = now_ns + stale_timeout_ns
+        self._deadlines_ns[CallExpiry.STALE] = self._fresh_until_ns
         self._kind = kind
         if kind is CallKind.WATCH:
             del self._deadlines_ns[CallExpiry.CALL_LIMIT]
@@ -66,8 +79,9 @@ class CallDeadlines:
         """Return True and move the freshness deadline when the scan is a new measurement.
 
         A scan whose measurement was already too old at receipt moves the deadline into
-        the past, so the next expiry check ends the call. A scan that comes at or after
-        a reached limit is not accepted.
+        the past, so the next expiry check ends the call. In a watch before the lock, each
+        new scan restarts the wait for a scan instead, also when it is too old. A scan that
+        comes at or after a reached limit is not accepted.
 
         Raises:
             RuntimeError: The call is not open and no limit is reached.
@@ -85,9 +99,32 @@ class CallDeadlines:
                 return False
 
         self._last_scan = (sequence, elapsed_ns)
-        measured_ns = receipt_ns - age_at_send_ns
-        self._deadlines_ns[CallExpiry.STALE] = measured_ns + self._stale_timeout_ns
+        self._fresh_until_ns = receipt_ns - age_at_send_ns + self._stale_timeout_ns
+        self._deadlines_ns[CallExpiry.STALE] = (
+            receipt_ns + self._stale_timeout_ns
+            if self._is_watch_before_lock()
+            else self._fresh_until_ns
+        )
         return True
+
+    def core_started(self, receipt_ns: int) -> None:
+        """Stop the wait for a scan while the core works on the event of receipt_ns.
+
+        This changes only a watch before the lock. The wait goes on at core_answered().
+        """
+        if self.expiry(receipt_ns) is not None or not self._is_watch_before_lock():
+            return
+
+        self._scan_wait_left_ns = self._deadlines_ns[CallExpiry.STALE] - receipt_ns
+        self._deadlines_ns[CallExpiry.STALE] = receipt_ns + STUCK_CORE_LIMIT_NS
+
+    def core_answered(self, now_ns: int) -> None:
+        """Continue the wait for a scan that core_started() stopped."""
+        if self.expiry(now_ns) is not None or self._scan_wait_left_ns is None:
+            return
+
+        self._deadlines_ns[CallExpiry.STALE] = now_ns + self._scan_wait_left_ns
+        self._scan_wait_left_ns = None
 
     def proposed(self, candidate_id: str, now_ns: int) -> None:
         """Count the limit to confirm from the first proposal of this candidate.
@@ -125,15 +162,17 @@ class CallDeadlines:
     def locked(self, now_ns: int) -> None:
         """Stop the limits to lock and to confirm. Freshness and the call limit continue.
 
-        The first lock of a watch starts its call limit. A repeat does not extend it.
+        The first lock of a watch starts its call limit and the freshness deadline of its
+        last scan. A repeat does not extend them.
         """
         if self.expiry(now_ns) is not None:
             return
 
         self._deadlines_ns.pop(CallExpiry.CONFIRMATION, None)
         self._deadlines_ns.pop(CallExpiry.ACQUISITION, None)
-        if self._kind is CallKind.WATCH and not self._is_locked:
+        if self._is_watch_before_lock():
             self._deadlines_ns[CallExpiry.CALL_LIMIT] = now_ns + CALL_LIMIT_NS
+            self._deadlines_ns[CallExpiry.STALE] = self._fresh_until_ns
         self._is_locked = True
 
     def expiry(self, now_ns: int) -> CallExpiry | None:
@@ -154,6 +193,9 @@ class CallDeadlines:
     def next_deadline_ns(self) -> int:
         """Return the time of the next check.
 
-        The call limit gives one, or in a watch before the lock the freshness limit.
+        The call limit gives one, or in a watch before the lock the STALE limit.
         """
         return min(self._deadlines_ns.values())
+
+    def _is_watch_before_lock(self) -> bool:
+        return self._kind is CallKind.WATCH and not self._is_locked

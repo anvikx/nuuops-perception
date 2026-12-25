@@ -26,6 +26,8 @@ from nuuops_perception.wire.v1 import perception_pb2 as pb
 
 SLOW_CORE_NS = 260_000_000
 UNANSWERED_NS = 169_000_000
+LATE_CORE_NS = 600_000_000
+STUCK_SCAN_LIMIT_NS = 1_500_000_000
 LAST_SCAN_IN_TIME = (CALL_LIMIT_NS + CONFIRM_LIMIT_NS) // SCAN_PERIOD_NS
 
 
@@ -111,6 +113,105 @@ def test_missing_scans_still_end_a_watch(bench):
     expired = bench.call.expire(bench.now_ns)
 
     assert expired.observation == pb.TargetObservation(status=pb.TARGET_STATUS_STALE)
+
+
+def late(bench, answer, core_ns=LATE_CORE_NS):
+    """Return an answer that the core gives only after core_ns."""
+
+    def answer_late(frame):
+        bench.now_ns += core_ns
+        return answer(frame)
+
+    return answer_late
+
+
+def test_late_answer_does_not_end_a_watch(bench):
+    seen = bench.see(late(bench, nobody))
+
+    assert seen.search_state == pb.SEARCH_STATE_NOBODY
+    assert (seen.source_sequence, seen.processing_ns) == (1, LATE_CORE_NS)
+    assert bench.see(nobody, 2).search_state == pb.SEARCH_STATE_NOBODY
+
+
+def test_scan_too_old_at_receipt_does_not_end_a_watch(bench):
+    bench.session.on_scan = nobody
+
+    seen = bench.scan(1, age_at_send_ns=STALE_TIMEOUT_NS).observation
+
+    assert seen.search_state == pb.SEARCH_STATE_NOBODY
+    assert not bench.call.is_ended
+
+
+def test_wait_for_a_scan_counts_from_the_last_answer(bench):
+    bench.see(late(bench, nobody))
+    answered_ns = bench.now_ns
+
+    assert bench.call.expire(answered_ns + STALE_TIMEOUT_NS - 1) is None
+    expired = bench.call.expire(answered_ns + STALE_TIMEOUT_NS)
+    assert expired.observation == pb.TargetObservation(status=pb.TARGET_STATUS_STALE)
+
+
+def test_only_a_new_scan_restarts_the_wait(bench):
+    bench.see(nobody)
+    answered_ns = bench.now_ns
+
+    bench.scan(1)
+    bench.request()
+
+    expired = bench.call.expire(answered_ns + STALE_TIMEOUT_NS)
+    assert expired.observation.status == pb.TARGET_STATUS_STALE
+
+
+def test_core_time_of_another_event_is_no_wait_for_a_scan(bench):
+    bench.see(nobody)
+    answered_ns = bench.now_ns
+    bench.session.current = lambda: late(bench, nobody)(None)
+
+    assert bench.withdraw().search_state == pb.SEARCH_STATE_NOBODY
+
+    ends_ns = answered_ns + LATE_CORE_NS + STALE_TIMEOUT_NS
+    assert bench.call.expire(ends_ns - 1) is None
+    assert bench.call.expire(ends_ns).observation.status == pb.TARGET_STATUS_STALE
+
+
+def test_stuck_scan_ends_a_watch(bench):
+    received_ns = bench.now_ns
+    frame = pb.ScanFrame(sequence=1, elapsed_ns=SCAN_PERIOD_NS, laser_pose=POSE)
+    bench.call.begin(pb.ClientEvent(request_id=2, scan=frame), received_ns)
+
+    assert bench.call.expire(received_ns + STUCK_SCAN_LIMIT_NS - 1) is None
+    assert bench.call.next_deadline_ns() == received_ns + STUCK_SCAN_LIMIT_NS
+    expired = bench.call.expire(received_ns + STUCK_SCAN_LIMIT_NS)
+    assert expired.observation == pb.TargetObservation(status=pb.TARGET_STATUS_STALE)
+
+
+def test_lock_counts_the_age_of_the_scan_again(bench):
+    """The wait of the search counts from the answer, which is later than the scan."""
+    bench.see(late(bench, proposal, SLOW_CORE_NS))
+    received_ns = bench.now_ns - SLOW_CORE_NS
+    bench.request()
+
+    assert bench.confirm().status == pb.TARGET_STATUS_LOCKED
+    assert bench.call.expire(received_ns + STALE_TIMEOUT_NS - 1) is None
+    expired = bench.call.expire(received_ns + STALE_TIMEOUT_NS)
+    assert expired.observation.status == pb.TARGET_STATUS_STALE
+
+
+def test_late_answer_ends_a_locked_watch(bench):
+    bench.see(proposal)
+    bench.request()
+    bench.confirm()
+
+    assert bench.see(late(bench, locked), 2).status == pb.TARGET_STATUS_STALE
+
+
+def test_confirmation_after_a_drop_locks_nothing(bench):
+    bench.see(proposal)
+    bench.request()
+    bench.see(late(bench, nobody), 2)
+
+    assert bench.confirm().search_state == pb.SEARCH_STATE_NOBODY
+    assert bench.session.confirmed == []
 
 
 def test_confirmation_without_a_request_locks_nothing(bench):

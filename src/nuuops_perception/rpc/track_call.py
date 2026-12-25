@@ -83,31 +83,9 @@ class TrackCall:
         self._scan_sequence = None
         self._confirming_id = None
 
-        payload = event.WhichOneof("payload")
-        match payload:
-            case "acquire":
-                return self._begin_acquire(event.acquire, receipt_ns)
-            case "scan":
-                return self._begin_scan(event.scan, receipt_ns)
-            case "confirm":
-                return self._begin_confirm(event.confirm.candidate_id, receipt_ns)
-            case "cancel":
-                return self._timed(self._open_session().cancel)
-            case "interrupted":
-                session = self._open_session()
-                stream_id = self._stream_id
-                return self._timed(lambda: session.interrupt(stream_id))
-            case "request_confirmation":
-                candidate_id = event.request_confirmation.candidate_id
-                self._confirmation.open(candidate_id, receipt_ns)
-                self._log(f"the confirmation of {candidate_id!r} is requested")
-            case "withdraw_confirmation":
-                self._confirmation.withdraw()
-                self._log("the request to confirm is withdrawn")
-            case _:
-                msg = f"no core job for the payload {payload}"
-                raise RuntimeError(msg)
-        return self._timed(self._open_session().current)
+        job = self._begin_payload(event, receipt_ns)
+        self._deadlines.core_started(receipt_ns)
+        return job
 
     def finish(self, answer: CoreAnswer, now_ns: int) -> pb.ServerEvent:
         """Return the reply to the event of the last begin().
@@ -129,6 +107,7 @@ class TrackCall:
             raise ValueError(msg)
         if self._scan_sequence is not None:
             self._scan_timing.answered(answer.processing_ns)
+        self._deadlines.core_answered(now_ns)
         self._mirror(observation, now_ns)
         self._log_candidate(observation)
 
@@ -182,6 +161,33 @@ class TrackCall:
         robot_id, claim = self._slot
         self._slot = None
         self._slots.release(robot_id, claim)
+
+    def _begin_payload(self, event: pb.ClientEvent, receipt_ns: int) -> CoreJob:
+        payload = event.WhichOneof("payload")
+        match payload:
+            case "acquire":
+                return self._begin_acquire(event.acquire, receipt_ns)
+            case "scan":
+                return self._begin_scan(event.scan, receipt_ns)
+            case "confirm":
+                return self._begin_confirm(event.confirm.candidate_id, receipt_ns)
+            case "cancel":
+                return self._timed(self._open_session().cancel)
+            case "interrupted":
+                session = self._open_session()
+                stream_id = self._stream_id
+                return self._timed(lambda: session.interrupt(stream_id))
+            case "request_confirmation":
+                candidate_id = event.request_confirmation.candidate_id
+                self._confirmation.open(candidate_id, receipt_ns)
+                self._log(f"the confirmation of {candidate_id!r} is requested")
+            case "withdraw_confirmation":
+                self._confirmation.withdraw()
+                self._log("the request to confirm is withdrawn")
+            case _:
+                msg = f"no core job for the payload {payload}"
+                raise RuntimeError(msg)
+        return self._timed(self._open_session().current)
 
     def _begin_acquire(self, acquire: pb.AcquireTarget, receipt_ns: int) -> CoreJob:
         claim = self._slots.claim(acquire.robot_id)

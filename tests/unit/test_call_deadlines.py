@@ -4,11 +4,14 @@ import pytest
 
 from nuuops_perception.rpc.call_deadlines import CallDeadlines
 from nuuops_perception.rpc.call_expiry import CallExpiry
+from nuuops_perception.rpc.call_kind import CallKind
 from nuuops_perception.rpc.limits import (
     CALL_LIMIT_NS,
     CONFIRM_LIMIT_NS,
     LOCK_LIMIT_NS,
+    MAX_STALE_TIMEOUT_NS,
     OPEN_LIMIT_NS,
+    STUCK_CORE_LIMIT_NS,
 )
 
 # Not zero: a limit that compares with an absolute time and not a difference then fails.
@@ -503,3 +506,24 @@ def test_proposal_on_a_locked_call_is_a_programming_error():
 
     with pytest.raises(RuntimeError, match="locked call"):
         deadlines.proposed("c-1", locked_ns)
+
+
+def test_stuck_core_ends_a_watch_before_a_longer_stale_timeout():
+    """The client waits 2 s for a reply, so a long timeout must not hide a stuck core."""
+    deadlines = CallDeadlines(CREATED_NS)
+    deadlines.opened(OPENED_NS, MAX_STALE_TIMEOUT_NS, CallKind.WATCH)
+
+    deadlines.core_started(OPENED_NS)
+
+    assert deadlines.expiry(OPENED_NS + STUCK_CORE_LIMIT_NS - 1) is None
+    assert deadlines.expiry(OPENED_NS + STUCK_CORE_LIMIT_NS) is CallExpiry.STALE
+
+
+def test_answer_after_the_stuck_limit_does_not_revive_a_watch():
+    deadlines = CallDeadlines(CREATED_NS)
+    deadlines.opened(OPENED_NS, STALE_TIMEOUT_NS, CallKind.WATCH)
+    deadlines.core_started(OPENED_NS)
+
+    deadlines.core_answered(OPENED_NS + STUCK_CORE_LIMIT_NS)
+
+    assert deadlines.expiry(OPENED_NS + STUCK_CORE_LIMIT_NS) is CallExpiry.STALE

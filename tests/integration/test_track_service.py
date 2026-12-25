@@ -25,10 +25,11 @@ from test_parked_tracking import (
 )
 
 from nuuops_perception.app.session_factory import create_session
+from nuuops_perception.model.search_state import SearchState
 from nuuops_perception.model.target_observation import TargetObservation
 from nuuops_perception.model.target_status import TargetStatus
 from nuuops_perception.rpc.inference_worker import InferenceWorker
-from nuuops_perception.rpc.limits import MIN_STALE_TIMEOUT_NS, OPEN_LIMIT_NS
+from nuuops_perception.rpc.limits import MIN_STALE_TIMEOUT_NS, OPEN_LIMIT_NS, STUCK_CORE_LIMIT_NS
 from nuuops_perception.rpc.perception_service import PerceptionService
 from nuuops_perception.rpc.robot_authorizer import RobotAuthorizer
 from nuuops_perception.rpc.server_binding import ServerBinding
@@ -38,6 +39,7 @@ from synthetic_room import PlacedNetwork, room_points_mm
 
 ROBOT = "nuusku"
 STREAM_ID = 7
+WATCH = pb.ParkedWatch(parked_place_id="stop-1")
 POSE = pb.LaserPose(x_mm=0, y_mm=0, heading_deg=0.0)
 CLOCK_ORIGIN_NS = 5_000_000_000_000
 SCAN_PERIOD_NS = 100_000_000
@@ -134,7 +136,7 @@ class Client:
         await self.write(**payload)
         return await self.read()
 
-    async def open(self, robot_id=ROBOT, stale_timeout_ns=STALE_TIMEOUT_NS):
+    async def open(self, robot_id=ROBOT, stale_timeout_ns=STALE_TIMEOUT_NS, watch=None):
         acquire = pb.AcquireTarget(
             center=pb.PositionMm(x_mm=PERSON_DISTANCE_MM, y_mm=0.0),
             radius_mm=400.0,
@@ -142,6 +144,7 @@ class Client:
             stream_id=STREAM_ID,
             stale_timeout_ns=stale_timeout_ns,
             miss_tolerance_ns=MISS_TOLERANCE_NS,
+            watch=watch,
         )
         return await self.send(acquire=acquire)
 
@@ -485,6 +488,54 @@ def test_limit_ends_the_call_while_the_core_works_and_the_worker_stays_busy(sess
         await stage.opened()
 
     play(scenario, session)
+
+
+def test_watch_waits_longer_than_the_stale_timeout_for_a_slow_scan(session):
+    held = HeldScan(session)
+
+    def hold_and_see_nobody(frame):
+        held.hold(frame)
+        return TargetObservation(TargetStatus.ACQUIRING, search_state=SearchState.NOBODY)
+
+    session.on_scan = hold_and_see_nobody
+
+    async def scenario(stage):
+        client = await stage.opened(watch=WATCH)
+        try:
+            await client.write(scan=client.scan_frame(sequence=1))
+            await held.wait_for_start()
+            stage.now_ns += STALE_TIMEOUT_NS
+        finally:
+            held.release.set()
+
+        assert (await client.read()).observation.search_state == pb.SEARCH_STATE_NOBODY
+        following = await client.scan(sequence=2)
+        assert following.observation.search_state == pb.SEARCH_STATE_NOBODY
+
+    play(scenario, session)
+
+
+def test_stuck_scan_ends_a_watch(session):
+    """This test uses the real clock, so it lasts as long as the limit."""
+    held = HeldScan(session)
+
+    async def scenario(stage):
+        client = await stage.opened(watch=WATCH)
+        try:
+            sent_ns = monotonic_ns()
+            await client.write(scan=client.scan_frame(sequence=1))
+            await held.wait_for_start()
+
+            expired = await client.read()
+
+            assert monotonic_ns() - sent_ns >= STUCK_CORE_LIMIT_NS
+            assert not expired.HasField("request_id")
+            assert expired.observation.status == pb.TARGET_STATUS_STALE
+            assert await client.closed_with() is grpc.StatusCode.OK
+        finally:
+            held.release.set()
+
+    play(scenario, session, clock_ns=monotonic_ns)
 
 
 def test_failure_of_the_core_closes_the_call_and_hides_its_text(session, caplog):

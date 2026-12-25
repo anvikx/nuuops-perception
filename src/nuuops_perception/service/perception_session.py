@@ -91,6 +91,8 @@ class PerceptionSession:
         self._stream_id: int | None = None
         self._zone: AcquisitionZone | None = None
         self._deadline_ns = 0
+        # Time that _process() used for the last scan.
+        self._processing_ns = 0
         # Outlives an acquisition, so a new one cannot accept an older scan of the stream.
         self._last_frame: ScanFrame | None = None
         self._last_elapsed_ns: int | None = None
@@ -117,6 +119,10 @@ class PerceptionSession:
 
         The laser must stay where it is until the lock. If its pose changes, the watch drops
         the candidate and learns the surroundings again.
+
+        Before the lock an old scan or a gap in the scans drops the candidate, and the search
+        goes on. It does not end with STALE, so the caller must end a watch that gets no
+        scans. From the lock on, the target ends with STALE as after acquire().
 
         Raises:
             TypeError: stream_id is not an int.
@@ -238,16 +244,21 @@ class PerceptionSession:
         self._last_frame = frame
         self._last_elapsed_ns = frame.elapsed_ns
         self._deadline_ns = self._clock_ns() - age_ns + self._stale_timeout_ns
+        self._processing_ns = 0
 
         # Scans delivered in a burst can hide a gap in the stream.
         gap_ns = 0 if last_elapsed_ns is None else frame.elapsed_ns - last_elapsed_ns
         if gap_ns >= self._stale_timeout_ns:
-            _LOG.info("the scans have a gap of %d ms", gap_ns // _NS_PER_MS)
-            self._finish(TargetStatus.STALE)
+            # The search states change with each scan, so a watch logs only a lost candidate.
+            if not self._is_watch_before_lock() or self._has_candidate():
+                _LOG.info("the scans have a gap of %d ms", gap_ns // _NS_PER_MS)
+            self._reject_stale()
 
         self._expire()
         if self._observation.status in _ACTIVE:
+            started_ns = self._clock_ns()
             self._process(frame)
+            self._processing_ns = self._clock_ns() - started_ns
             # Detection takes time, in which the scan can expire.
             self._expire()
 
@@ -380,32 +391,40 @@ class PerceptionSession:
         try:
             is_followed = candidate_id is not None and self._advance(frame, candidates)
         except AmbiguousMatch:
-            self._log_nearest(candidates)
+            x_mm, y_mm = self._position_mm
+            _LOG.info(
+                "the target at (%.0f, %.0f) is ambiguous. %s",
+                x_mm,
+                y_mm,
+                self._describe_nearest(candidates),
+            )
             raise
         if candidate_id is None or not is_followed:
             unmatched_ns = frame.elapsed_ns - self._matched_elapsed_ns
-            _LOG.info("the target had no match for %d ms", unmatched_ns // _NS_PER_MS)
+            x_mm, y_mm = self._position_mm
+            # This tells a person that the detector missed from one that did not match.
+            _LOG.info(
+                "the target had no match for %d ms, expected near (%.0f, %.0f). %s",
+                unmatched_ns // _NS_PER_MS,
+                x_mm,
+                y_mm,
+                self._describe_nearest(candidates),
+            )
             self._finish(TargetStatus.LOST)
             return
 
         self._show(frame, TargetStatus.LOCKED, candidate_id, self._velocity_mm_s)
 
-    def _log_nearest(self, candidates: tuple[PersonCandidate, ...]) -> None:
-        """Log the persons nearest to the target, which can explain an ambiguous end."""
+    def _describe_nearest(self, candidates: tuple[PersonCandidate, ...]) -> str:
+        """Return the persons nearest to the target, which can explain its end."""
         nearest = sorted(
             candidates, key=lambda candidate: dist(candidate.position_mm, self._position_mm)
         )
-        x_mm, y_mm = self._position_mm
-        _LOG.info(
-            "the target at (%.0f, %.0f) is ambiguous. Nearest of %d persons: %s",
-            x_mm,
-            y_mm,
-            len(candidates),
-            ", ".join(
-                "({:.0f}, {:.0f}) score {:.2f}".format(*candidate.position_mm, candidate.score)
-                for candidate in nearest[:MAX_LOGGED_PERSONS]
-            ),
+        persons = ", ".join(
+            "({:.0f}, {:.0f}) score {:.2f}".format(*candidate.position_mm, candidate.score)
+            for candidate in nearest[:MAX_LOGGED_PERSONS]
         )
+        return f"Nearest of {len(candidates)} persons: {persons or 'none'}"
 
     def _advance(self, frame: ScanFrame, candidates: tuple[PersonCandidate, ...]) -> bool:
         """Update the target from the scan, or predict it. False when it is missed for too long."""
@@ -444,8 +463,30 @@ class PerceptionSession:
 
     def _expire(self, waited_ns: int = 0) -> None:
         judged_at_ns = self._clock_ns() - waited_ns
-        if self._observation.status in _ACTIVE and judged_at_ns >= self._deadline_ns:
+        if self._observation.status not in _ACTIVE or judged_at_ns < self._deadline_ns:
+            return
+
+        if self._is_watch_before_lock() and self._has_candidate():
+            age_ns = judged_at_ns - self._deadline_ns + self._stale_timeout_ns
+            _LOG.info(
+                "the candidate is too old: its scan is %d ms old, the search took %d ms",
+                age_ns // _NS_PER_MS,
+                self._processing_ns // _NS_PER_MS,
+            )
+        self._reject_stale()
+
+    def _reject_stale(self) -> None:
+        """End the target. A watch before the lock drops only the candidate and its evidence."""
+        if self._is_watch_before_lock():
+            self._keep_searching(self._observation.search_state or SearchState.ONE_UNSTABLE)
+        else:
             self._finish(TargetStatus.STALE)
+
+    def _is_watch_before_lock(self) -> bool:
+        return self._place is not None and self._observation.status in _PENDING
+
+    def _has_candidate(self) -> bool:
+        return self._observation.status is TargetStatus.AWAITING_CONFIRMATION
 
     def _keep_searching(self, state: SearchState) -> None:
         """Drop the candidate and search on. Only a watch reports the state."""

@@ -209,7 +209,11 @@ class AcquireTarget(_message.Message):
     stream_id: _builtins.int
     """Label that correlates client and server logs. Frames do not repeat it."""
     stale_timeout_ns: _builtins.int
-    """Longest age of the newest accepted scan before the target is STALE."""
+    """Longest age of the newest accepted scan before the target is STALE. In a
+    watch before the lock, an older scan drops only the candidate, and the
+    reply is ACQUIRING. That watch ends with STALE when the server waits this
+    long for a new scan, or has no answer 1.5 s after the receipt of an event.
+    """
     miss_tolerance_ns: _builtins.int
     """Longest stream time without a measured match before the target is LOST.
     Zero ends the target at the first scan without a match.

@@ -39,7 +39,7 @@ session handles a scan in one of two ways:
 flowchart TD
     scan["ScanFrame: points and laser pose"] --> fresh{"New and fresh?"}
     fresh -- "other stream or out of order" --> ignored["Scan ignored"]
-    fresh -- "too old, or gap in the stream" --> stale["STALE"]
+    fresh -- "too old, or gap in the stream" --> stale["STALE, or in a watch before the lock: drop the candidate and search"]
     fresh -- "yes" --> locked{"Target locked?"}
 
     subgraph search ["Search"]
@@ -230,7 +230,8 @@ stateDiagram-v2
 The diagram does not show these transitions:
 
 * `acquire()` starts a new search from each state, and `cancel()` goes to `IDLE` from each state.
-* `ACQUIRING` and `AWAITING_CONFIRMATION` also go to `STALE` when no fresh scan comes.
+* `ACQUIRING` and `AWAITING_CONFIRMATION` also go to `STALE` when no fresh scan comes. In a
+  [parked watch](#parked-watch) they go to `ACQUIRING` instead.
 * An interrupted stream or an error in the detection or tracking goes to `LOST` from
   `ACQUIRING`, `AWAITING_CONFIRMATION` and `LOCKED`.
 
@@ -350,7 +351,9 @@ These time limits end a call:
 | Limit | Time | Result |
 | --- | --- | --- |
 | From the start of the call to `AcquireTarget` | 2 s | `DEADLINE_EXCEEDED` |
-| Age of the newest accepted scan | `stale_timeout_ns`, 0.1 to 2 s | `STALE` |
+| Age of the newest accepted scan (not in a watch before the lock) | `stale_timeout_ns`, 0.1 to 2 s | `STALE` |
+| Wait for a new scan, in a watch before the lock | `stale_timeout_ns` | `STALE` |
+| From the receipt of an event to the answer of the core, in a watch before the lock | 1.5 s | `STALE` |
 | From `AcquireTarget` to the lock | 30 s | `IDLE` with `POLICY_EXPIRY_ACQUISITION` |
 | From the first proposal of a candidate to its confirmation | 10 s | `IDLE` with `POLICY_EXPIRY_CONFIRMATION` |
 | Full call, also while locked | 600 s | `IDLE` with `POLICY_EXPIRY_CALL_LIMIT` |
@@ -369,7 +372,14 @@ no limit to lock. Without `watch`, a call must lock in 30 seconds as before.
   not stable yet, or several persons.
 * A candidate can be locked only after `RequestConfirmation`, and only for 10 seconds. The end of
   that time, or `WithdrawConfirmation`, does not end the watch.
-* The limit of 600 seconds for a call counts from the lock. Missing scans still end the watch.
+* The limit of 600 seconds for a call counts from the lock.
+* Before the lock, a slow detection does not end the watch. If a scan is older than
+  `stale_timeout_ns` when its answer is ready, or the scans have a gap of that length, the
+  server drops the candidate and searches on. It keeps the learned surroundings. A dropped
+  candidate cannot be locked.
+* Before the lock, the watch ends with `STALE` if the server waits `stale_timeout_ns` for a new
+  scan, or if the core has no answer after 1.5 seconds. From the lock on, the age of the scan
+  counts as in each call.
 * The server keeps the last learned surroundings of each robot in memory. The next watch uses
   them if `parked_place_id` is the same and the laser moved at most 50 mm and turned at most
   0.5 degrees. Otherwise it learns again. A restart of the server clears them.
@@ -387,8 +397,10 @@ The server writes its log to the standard error output. It has lines for:
 * Each call: its start with the zone, each new or dropped candidate, each request to confirm, the
   lock, and the end with its reason.
 * The surroundings of a watch: learned, or known from an earlier watch.
-* The cause of an end: the time without a match, the gap in the scans, or for `AMBIGUOUS` the
-  position and the score of the nearest persons.
+* The cause of an end: the gap in the scans, or for `LOST` and `AMBIGUOUS` the position and the
+  score of the nearest persons. For `LOST` also the time without a match.
+* A candidate that a watch drops because its scan is too old: the age of the scan and the time
+  of the search.
 * Each refused call, with its gRPC status.
 
 The last line of a call shows the speed of the server, for example `answered scans: 120, slowest
