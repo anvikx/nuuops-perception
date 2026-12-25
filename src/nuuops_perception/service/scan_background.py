@@ -37,14 +37,14 @@ class ScanBackground:
         Raises:
             ValueError: The learned scans fill more than MAX_CELLS cells.
         """
-        if self._started_ns is None:
-            self._started_ns = frame.elapsed_ns
-        if frame.elapsed_ns - self._started_ns < self._duration_ns:
-            self._learn(frame)
-            return None
-
         if self._background is None:
+            if self._started_ns is None:
+                self._started_ns = frame.elapsed_ns
+            if frame.elapsed_ns - self._started_ns < self._duration_ns:
+                self._learn(frame)
+                return None
             self._background = self._build_background()
+        # A learned background can get scans of a new stream, whose time starts again.
         background = self._background
 
         return replace(

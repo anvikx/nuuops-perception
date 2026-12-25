@@ -2,6 +2,7 @@
 
 from nuuops_perception.model.acquisition_zone import AcquisitionZone
 from nuuops_perception.model.laser_pose import LaserPose
+from nuuops_perception.model.parked_place import ParkedPlace
 from nuuops_perception.model.scan_frame import ScanFrame
 from nuuops_perception.wire.v1 import perception_pb2 as pb
 
@@ -11,6 +12,13 @@ def decode_zone(acquire: pb.AcquireTarget) -> AcquisitionZone:
         center_mm=(acquire.center.x_mm, acquire.center.y_mm),
         radius_mm=acquire.radius_mm,
     )
+
+
+def decode_place(acquire: pb.AcquireTarget) -> ParkedPlace | None:
+    """Return the parked place of a watch, or None when the call is no watch."""
+    if not acquire.HasField("watch"):
+        return None
+    return ParkedPlace(acquire.robot_id, acquire.watch.parked_place_id)
 
 
 def decode_scan(scan: pb.ScanFrame, stream_id: int) -> ScanFrame:

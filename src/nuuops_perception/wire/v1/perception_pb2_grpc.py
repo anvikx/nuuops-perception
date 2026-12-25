@@ -45,7 +45,8 @@ class PerceptionServicer:
     """Missing associated documentation comment in .proto file."""
 
     def Track(self, request_iterator, context):
-        """One call is one acquisition attempt for one robot and one scan stream.
+        """One call is one acquisition attempt or one watch for one robot and one scan
+        stream.
         The first client event is AcquireTarget. A terminal observation ends the
         call, and a new attempt needs a new call.
         """

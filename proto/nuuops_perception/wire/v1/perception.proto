@@ -18,7 +18,8 @@ option java_outer_classname = "PerceptionProto";
 option java_package = "com.unfinitas.nuuops.perception.grpc.v1";
 
 service Perception {
-  // One call is one acquisition attempt for one robot and one scan stream.
+  // One call is one acquisition attempt or one watch for one robot and one scan
+  // stream.
   // The first client event is AcquireTarget. A terminal observation ends the
   // call, and a new attempt needs a new call.
   rpc Track(stream ClientEvent) returns (stream ServerEvent);
@@ -34,6 +35,8 @@ message ClientEvent {
     ConfirmTarget confirm = 4;
     CancelTracking cancel = 5;
     StreamInterrupted interrupted = 6;
+    RequestConfirmation request_confirmation = 7;
+    WithdrawConfirmation withdraw_confirmation = 8;
   }
 }
 
@@ -52,6 +55,17 @@ message AcquireTarget {
   // Longest stream time without a measured match before the target is LOST.
   // Zero ends the target at the first scan without a match.
   optional int64 miss_tolerance_ns = 6;
+
+  // Present: the call is a watch. It has no limit to lock, and a candidate can
+  // be locked only after RequestConfirmation.
+  ParkedWatch watch = 7;
+}
+
+message ParkedWatch {
+  // Unique for each stop of the robot, also after a client restart. The server
+  // keeps the learned background for a later watch only when this id is the
+  // same and the laser pose has not changed. A new id starts a new learning.
+  optional string parked_place_id = 1;
 }
 
 message ScanFrame {
@@ -101,6 +115,15 @@ message ConfirmTarget {
   optional string candidate_id = 1;
 }
 
+// Starts the limit to confirm for the current candidate of a watch. Another
+// candidate_id starts nothing.
+message RequestConfirmation {
+  optional string candidate_id = 1;
+}
+
+// Ends the open request of a watch. The watch and its candidate continue.
+message WithdrawConfirmation {}
+
 // The call identifies the acquisition, so the message has no field.
 message CancelTracking {}
 
@@ -141,6 +164,26 @@ message TargetObservation {
   // Stream time between the processed scan and the scan of the last measured
   // match. Zero for MEASURED, more than zero for PREDICTED.
   optional int64 measurement_age_ns = 9;
+
+  // Present only on ACQUIRING in a watch. A client that needs a watch must end
+  // the call when it is absent, because an older server ignores the watch.
+  optional SearchState search_state = 10;
+
+  // Present only on AWAITING_CONFIRMATION in a watch while a request is open.
+  // Time left to confirm, on the server clock.
+  optional int64 confirmation_left_ns = 11;
+}
+
+enum SearchState {
+  SEARCH_STATE_UNSPECIFIED = 0;
+
+  // The server learns the background and cannot see a person.
+  SEARCH_STATE_LEARNING = 1;
+  SEARCH_STATE_NOBODY = 2;
+
+  // One person is in the zone, but is not stable enough for a candidate.
+  SEARCH_STATE_ONE_UNSTABLE = 3;
+  SEARCH_STATE_SEVERAL = 4;
 }
 
 enum TargetStatus {

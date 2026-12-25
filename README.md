@@ -300,14 +300,15 @@ One robot has one call at a time, and all calls share one inference thread. The 
 meant for one robot at a time, because one scan can take most of a scan period. The client
 must wait for the reply to a scan before it sends the next one. The server
 learns the surroundings for 3 seconds after each `AcquireTarget`, so keep the zone empty for
-that time. A client that does not take a reply for 5 seconds loses its robot, and its
+that time. A watch can skip this, see below. A client that does not take a reply for 5 seconds
+loses its robot, and its
 call closes with `DEADLINE_EXCEEDED` when it reads again. A second server on the same port
 does not start. The server is tested
 with synthetic scans only.
 
 ### Track call
 
-One call is one acquisition attempt for one robot. The server sends one reply for each client
+One call is one acquisition attempt or one [parked watch](#parked-watch) for one robot. The server sends one reply for each client
 event. It can also end the call without a client event when a time limit is reached.
 
 ```mermaid
@@ -354,8 +355,32 @@ These time limits end a call:
 | From the first proposal of a candidate to its confirmation | 10 s | `IDLE` with `POLICY_EXPIRY_CONFIRMATION` |
 | Full call, also while locked | 600 s | `IDLE` with `POLICY_EXPIRY_CALL_LIMIT` |
 
+The acquisition and confirmation limits do not end a watch, and its call limit counts from the lock.
+
 The client sets `stale_timeout_ns` and `miss_tolerance_ns` (0 to 2 s) in `AcquireTarget`. A scan
 can have 2000 points at most.
+
+### Parked watch
+
+`AcquireTarget` with `watch` starts a watch: the server searches while the robot is parked, with
+no limit to lock. Without `watch`, a call must lock in 30 seconds as before.
+
+* Each `ACQUIRING` reply has a `search_state`: the server learns, or sees nobody, one person who is
+  not stable yet, or several persons.
+* A candidate can be locked only after `RequestConfirmation`, and only for 10 seconds. The end of
+  that time, or `WithdrawConfirmation`, does not end the watch.
+* The limit of 600 seconds for a call counts from the lock. Missing scans still end the watch.
+* The server keeps the last learned surroundings of each robot in memory. The next watch uses
+  them if `parked_place_id` is the same and the laser moved at most 50 mm and turned at most
+  0.5 degrees. Otherwise it learns again. A restart of the server clears them.
+* A larger move before the lock drops the candidate, and the watch learns again.
+
+The two movement limits are estimates and are not measured on the LD-90. The server does not see
+a change of the surroundings at the same place: an object that was moved after the learning can
+be seen as a person, until the client sends a new `parked_place_id`.
+
+The log has a line for each lock and for the end of each call with its reason. For `AMBIGUOUS` it
+also has the position and the score of the nearest persons.
 
 ### Wall filter
 

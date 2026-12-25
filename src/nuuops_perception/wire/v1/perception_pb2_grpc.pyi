@@ -42,7 +42,8 @@ class PerceptionStub:
     @_typing.overload
     def __new__(cls, channel: _aio.Channel) -> PerceptionAsyncStub: ...
     Track: _grpc.StreamStreamMultiCallable[_perception_pb2.ClientEvent, _perception_pb2.ServerEvent]
-    """One call is one acquisition attempt for one robot and one scan stream.
+    """One call is one acquisition attempt or one watch for one robot and one scan
+    stream.
     The first client event is AcquireTarget. A terminal observation ends the
     call, and a new attempt needs a new call.
     """
@@ -51,7 +52,8 @@ class PerceptionStub:
 class PerceptionAsyncStub(PerceptionStub):
     def __init__(self, channel: _aio.Channel) -> None: ...
     Track: _aio.StreamStreamMultiCallable[_perception_pb2.ClientEvent, _perception_pb2.ServerEvent]  # type: ignore[assignment]
-    """One call is one acquisition attempt for one robot and one scan stream.
+    """One call is one acquisition attempt or one watch for one robot and one scan
+    stream.
     The first client event is AcquireTarget. A terminal observation ends the
     call, and a new attempt needs a new call.
     """
@@ -63,7 +65,8 @@ class PerceptionServicer(metaclass=_abc_1.ABCMeta):
         request_iterator: _MaybeAsyncIterator[_perception_pb2.ClientEvent],
         context: _ServicerContext,
     ) -> _typing.Union[_abc.Iterator[_perception_pb2.ServerEvent], _abc.AsyncIterator[_perception_pb2.ServerEvent]]:
-        """One call is one acquisition attempt for one robot and one scan stream.
+        """One call is one acquisition attempt or one watch for one robot and one scan
+        stream.
         The first client event is AcquireTarget. A terminal observation ends the
         call, and a new attempt needs a new call.
         """

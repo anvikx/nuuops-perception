@@ -1,6 +1,7 @@
 """Time limits of one call."""
 
 from nuuops_perception.rpc.call_expiry import CallExpiry
+from nuuops_perception.rpc.call_kind import CallKind
 from nuuops_perception.rpc.limits import (
     CALL_LIMIT_NS,
     CONFIRM_LIMIT_NS,
@@ -17,6 +18,9 @@ class CallDeadlines:
     whose sequence and stream time both increased: a repeated or reordered scan is no new
     measurement. No time of the client clock is compared with the server clock. The
     client sends only a duration (the age of the scan at send).
+
+    A watch has only the freshness limit until the lock. Its call limit counts from the
+    lock, and its time to confirm is not a limit of the call (see ConfirmationRequest).
 
     A reached limit is final. Each change takes the time of its event, and a change at or
     after a reached limit has no effect, so a late check cannot lose the reason of the
@@ -35,9 +39,12 @@ class CallDeadlines:
         # has a bound.
         self._first_proposed_ns: dict[str, int] = {}
         self._is_locked = False
+        self._kind = CallKind.ATTEMPT
 
-    def opened(self, now_ns: int, stale_timeout_ns: int) -> None:
-        """Start the freshness clock and the limit to lock at the accepted AcquireTarget.
+    def opened(self, now_ns: int, stale_timeout_ns: int, kind: CallKind = CallKind.ATTEMPT) -> None:
+        """Start the freshness clock at the accepted AcquireTarget.
+
+        An attempt also starts the limit to lock. A watch stops the call limit until the lock.
 
         An AcquireTarget at or after the limit to open does not open the call.
         """
@@ -47,7 +54,11 @@ class CallDeadlines:
         del self._deadlines_ns[CallExpiry.OPEN]
         self._stale_timeout_ns = stale_timeout_ns
         self._deadlines_ns[CallExpiry.STALE] = now_ns + stale_timeout_ns
-        self._deadlines_ns[CallExpiry.ACQUISITION] = now_ns + LOCK_LIMIT_NS
+        self._kind = kind
+        if kind is CallKind.WATCH:
+            del self._deadlines_ns[CallExpiry.CALL_LIMIT]
+        else:
+            self._deadlines_ns[CallExpiry.ACQUISITION] = now_ns + LOCK_LIMIT_NS
 
     def accept_scan(
         self, *, sequence: int, elapsed_ns: int, age_at_send_ns: int, receipt_ns: int
@@ -81,6 +92,8 @@ class CallDeadlines:
     def proposed(self, candidate_id: str, now_ns: int) -> None:
         """Count the limit to confirm from the first proposal of this candidate.
 
+        A watch has no such limit, so there the proposal changes nothing.
+
         A repeated observation does not restart it. A candidate that is proposed again
         keeps its first time, also when its proposal ended or another candidate came
         between, so a first proposal older than the limit ends the call at once.
@@ -96,6 +109,9 @@ class CallDeadlines:
             msg = "a locked call has no proposal"
             raise RuntimeError(msg)
 
+        if self._kind is CallKind.WATCH:
+            return
+
         first_proposed_ns = self._first_proposed_ns.setdefault(candidate_id, now_ns)
         self._deadlines_ns[CallExpiry.CONFIRMATION] = first_proposed_ns + CONFIRM_LIMIT_NS
 
@@ -107,12 +123,17 @@ class CallDeadlines:
         self._deadlines_ns.pop(CallExpiry.CONFIRMATION, None)
 
     def locked(self, now_ns: int) -> None:
-        """Stop the limits to lock and to confirm. Freshness and the call limit continue."""
+        """Stop the limits to lock and to confirm. Freshness and the call limit continue.
+
+        The first lock of a watch starts its call limit. A repeat does not extend it.
+        """
         if self.expiry(now_ns) is not None:
             return
 
         self._deadlines_ns.pop(CallExpiry.CONFIRMATION, None)
         self._deadlines_ns.pop(CallExpiry.ACQUISITION, None)
+        if self._kind is CallKind.WATCH and not self._is_locked:
+            self._deadlines_ns[CallExpiry.CALL_LIMIT] = now_ns + CALL_LIMIT_NS
         self._is_locked = True
 
     def expiry(self, now_ns: int) -> CallExpiry | None:
@@ -131,5 +152,8 @@ class CallDeadlines:
         return min(reached)[2]
 
     def next_deadline_ns(self) -> int:
-        """Return the time of the next check. The call limit always gives one."""
+        """Return the time of the next check.
+
+        The call limit gives one, or in a watch before the lock the freshness limit.
+        """
         return min(self._deadlines_ns.values())

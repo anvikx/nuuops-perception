@@ -22,6 +22,8 @@ KNOWN_INTERRUPT_REASONS = frozenset(
     }
 )
 
+_WATCH_PAYLOADS = ("request_confirmation", "withdraw_confirmation")
+
 
 def _invalid(detail: str) -> CallRefusedError:
     return CallRefusedError(grpc.StatusCode.INVALID_ARGUMENT, detail)
@@ -49,6 +51,13 @@ def _require_not_negative(message: Message, *fields: str) -> None:
             raise _invalid(detail)
 
 
+def _require_text(message: Message, field: str) -> None:
+    _require(message, field)
+    if not getattr(message, field):
+        detail = f"{message.DESCRIPTOR.name}.{field} is empty"
+        raise _invalid(detail)
+
+
 def _check_acquire(acquire: pb.AcquireTarget) -> None:
     _require(acquire, "center", "radius_mm", "robot_id", "stale_timeout_ns", "miss_tolerance_ns")
     _require(acquire.center, "x_mm", "y_mm")
@@ -64,6 +73,8 @@ def _check_acquire(acquire: pb.AcquireTarget) -> None:
     if not acquire.robot_id:
         detail = "AcquireTarget.robot_id is empty"
         raise _invalid(detail)
+    if acquire.HasField("watch"):
+        _require_text(acquire.watch, "parked_place_id")
 
     _require_range(
         "AcquireTarget.stale_timeout_ns",
@@ -96,13 +107,6 @@ def _check_scan(scan: pb.ScanFrame) -> None:
         raise _invalid(detail)
 
 
-def _check_confirm(confirm: pb.ConfirmTarget) -> None:
-    _require(confirm, "candidate_id")
-    if not confirm.candidate_id:
-        detail = "ConfirmTarget.candidate_id is empty"
-        raise _invalid(detail)
-
-
 def _check_interrupted(interrupted: pb.StreamInterrupted) -> None:
     _require(interrupted, "reason")
     # An unknown number is a reason of a newer client that this server cannot act on.
@@ -121,6 +125,7 @@ class ClientEventChecker:
     def __init__(self) -> None:
         self._last_request_id = 0
         self._is_open = False
+        self._is_watch = False
 
     def check(self, event: pb.ClientEvent) -> None:
         """Accept the event or refuse the call.
@@ -136,14 +141,18 @@ class ClientEventChecker:
             case "acquire":
                 _check_acquire(event.acquire)
                 self._is_open = True
+                self._is_watch = event.acquire.HasField("watch")
             case "scan":
                 _check_scan(event.scan)
             case "confirm":
-                _check_confirm(event.confirm)
+                _require_text(event.confirm, "candidate_id")
+            case "request_confirmation":
+                _require_text(event.request_confirmation, "candidate_id")
             case "interrupted":
                 _check_interrupted(event.interrupted)
             case _:
-                # CancelTracking has no field. The call identifies the acquisition.
+                # CancelTracking and WithdrawConfirmation have no field. The call identifies
+                # the acquisition.
                 pass
 
     def _check_request_id(self, event: pb.ClientEvent) -> None:
@@ -163,4 +172,7 @@ class ClientEventChecker:
             raise CallRefusedError(grpc.StatusCode.FAILED_PRECONDITION, detail)
         if payload != "acquire" and not self._is_open:
             detail = "the first event must be AcquireTarget"
+            raise CallRefusedError(grpc.StatusCode.FAILED_PRECONDITION, detail)
+        if payload in _WATCH_PAYLOADS and not self._is_watch:
+            detail = "the call is not a watch"
             raise CallRefusedError(grpc.StatusCode.FAILED_PRECONDITION, detail)

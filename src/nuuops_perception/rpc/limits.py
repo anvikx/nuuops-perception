@@ -14,9 +14,12 @@ MAX_SCAN_POINTS = 2000
 
 # This limit counts from the creation of the call to its AcquireTarget.
 OPEN_LIMIT_NS = 2 * NANOSECONDS_PER_SECOND
-# This limit counts from the opening to the lock. A changed candidate does not extend it.
+# This limit counts from the opening to the lock. A changed candidate does not extend it. A
+# watch does not have it.
 LOCK_LIMIT_NS = 30 * NANOSECONDS_PER_SECOND
-# This limit counts from the first proposal of one candidate to its confirmation.
+# This limit counts from the first proposal of one candidate to its confirmation. In a watch
+# it counts from the RequestConfirmation, and its end does not end the call.
 CONFIRM_LIMIT_NS = 10 * NANOSECONDS_PER_SECOND
-# This limit counts from the creation of the call, also while the target is locked.
+# This limit counts from the creation of the call, also while the target is locked. In a
+# watch it counts from the lock.
 CALL_LIMIT_NS = 600 * NANOSECONDS_PER_SECOND

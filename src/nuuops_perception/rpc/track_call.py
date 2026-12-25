@@ -1,5 +1,6 @@
 """State of one Track call: its robot slot, its session, its time limits and its replies."""
 
+import logging
 from collections.abc import Callable
 
 import grpc
@@ -8,11 +9,13 @@ from nuuops_perception.model.target_observation import TargetObservation
 from nuuops_perception.model.target_status import TargetStatus
 from nuuops_perception.rpc.call_deadlines import CallDeadlines
 from nuuops_perception.rpc.call_expiry import CallExpiry
+from nuuops_perception.rpc.call_kind import CallKind
 from nuuops_perception.rpc.call_refused_error import CallRefusedError
+from nuuops_perception.rpc.confirmation_request import ConfirmationRequest
 from nuuops_perception.rpc.core_answer import CoreAnswer
 from nuuops_perception.rpc.observation_encoder import encode_expiry, encode_observation
 from nuuops_perception.rpc.robot_slots import RobotSlots
-from nuuops_perception.rpc.wire_decoder import decode_scan, decode_zone
+from nuuops_perception.rpc.wire_decoder import decode_place, decode_scan, decode_zone
 from nuuops_perception.service.perception_session import PerceptionSession
 from nuuops_perception.wire.v1 import perception_pb2 as pb
 
@@ -20,6 +23,8 @@ from nuuops_perception.wire.v1 import perception_pb2 as pb
 # read the same clock as its TrackCall, or the two freshness deadlines differ.
 SessionFactory = Callable[[int, int], PerceptionSession]
 CoreJob = Callable[[], CoreAnswer]
+
+_LOG = logging.getLogger(__name__)
 
 _ACTIVE = (TargetStatus.ACQUIRING, TargetStatus.AWAITING_CONFIRMATION, TargetStatus.LOCKED)
 
@@ -42,12 +47,15 @@ class TrackCall:
         self._session_factory = session_factory
         self._clock_ns = clock_ns
         self._deadlines = CallDeadlines(clock_ns())
+        self._kind = CallKind.ATTEMPT
+        self._confirmation = ConfirmationRequest()
         self._slot: tuple[str, int] | None = None
         self._session: PerceptionSession | None = None
         self._stream_id = 0
         self._request_id = 0
         # The scan that the request in progress brought and that is a new measurement.
         self._scan_sequence: int | None = None
+        self._is_locked = False
         self._is_ended = False
 
     @property
@@ -67,29 +75,47 @@ class TrackCall:
         self._request_id = event.request_id
         self._scan_sequence = None
 
-        match event.WhichOneof("payload"):
+        payload = event.WhichOneof("payload")
+        match payload:
             case "acquire":
                 return self._begin_acquire(event.acquire, receipt_ns)
             case "scan":
                 return self._begin_scan(event.scan, receipt_ns)
             case "confirm":
-                session = self._open_session()
-                candidate_id = event.confirm.candidate_id
-                return self._timed(lambda: session.confirm(candidate_id))
+                return self._begin_confirm(event.confirm.candidate_id, receipt_ns)
             case "cancel":
                 return self._timed(self._open_session().cancel)
-            case _:
+            case "interrupted":
                 session = self._open_session()
                 stream_id = self._stream_id
                 return self._timed(lambda: session.interrupt(stream_id))
+            case "request_confirmation":
+                self._confirmation.open(event.request_confirmation.candidate_id, receipt_ns)
+            case "withdraw_confirmation":
+                self._confirmation.withdraw()
+            case _:
+                msg = f"no core job for the payload {payload}"
+                raise RuntimeError(msg)
+        return self._timed(self._open_session().current)
 
     def finish(self, answer: CoreAnswer, now_ns: int) -> pb.ServerEvent:
         """Return the reply to the event of the last begin().
 
         A limit that is reached at now_ns replaces a reply that does not end the call.
         A terminal answer of the core is sent as it is.
+
+        Raises:
+            ValueError: A watch searches, but the core gave no search state. A client reads
+                that as a server that does not know the watch.
         """
         observation = answer.observation
+        if (
+            self._kind is CallKind.WATCH
+            and observation.status is TargetStatus.ACQUIRING
+            and observation.search_state is None
+        ):
+            msg = "a watch needs the search state of each search"
+            raise ValueError(msg)
         self._mirror(observation, now_ns)
 
         if observation.status in _ACTIVE:
@@ -97,7 +123,7 @@ class TrackCall:
             if expired is not None:
                 return expired
         else:
-            self._is_ended = True
+            self._end(observation.status.name)
 
         # A scan that expired in the core was not processed.
         is_processed = (
@@ -109,6 +135,7 @@ class TrackCall:
                 observation,
                 scan_sequence=self._scan_sequence,
                 processing_ns=answer.processing_ns if is_processed else None,
+                confirmation_left_ns=self._confirmation.left_ns(now_ns),
             ),
         )
 
@@ -126,13 +153,16 @@ class TrackCall:
             detail = "no AcquireTarget came in time"
             raise CallRefusedError(grpc.StatusCode.DEADLINE_EXCEEDED, detail)
 
-        self._is_ended = True
+        self._end(expiry.name)
         return pb.ServerEvent(observation=encode_expiry(expiry))
 
     def close(self) -> None:
         """Free the robot if this call owns it. A second close does nothing."""
         if self._slot is None:
             return
+
+        if not self._is_ended:
+            self._log("the call closed with no terminal observation")
 
         robot_id, claim = self._slot
         self._slot = None
@@ -148,11 +178,23 @@ class TrackCall:
         session = self._session_factory(acquire.stale_timeout_ns, acquire.miss_tolerance_ns)
         self._session = session
         self._stream_id = acquire.stream_id
-        self._deadlines.opened(receipt_ns, acquire.stale_timeout_ns)
 
         stream_id = acquire.stream_id
         zone = decode_zone(acquire)
-        return self._timed(lambda: session.acquire(stream_id, zone))
+        place = decode_place(acquire)
+        self._kind = CallKind.ATTEMPT if place is None else CallKind.WATCH
+        self._deadlines.opened(receipt_ns, acquire.stale_timeout_ns, self._kind)
+
+        if place is None:
+            return self._timed(lambda: session.acquire(stream_id, zone))
+        return self._timed(lambda: session.watch(stream_id, zone, place))
+
+    def _begin_confirm(self, candidate_id: str, receipt_ns: int) -> CoreJob:
+        session = self._open_session()
+        # Without an open request the operator did not see this candidate, so nothing locks.
+        if self._kind is CallKind.WATCH and not self._confirmation.allows(candidate_id, receipt_ns):
+            return self._timed(session.current)
+        return self._timed(lambda: session.confirm(candidate_id))
 
     def _begin_scan(self, scan: pb.ScanFrame, receipt_ns: int) -> CoreJob:
         session = self._open_session()
@@ -195,7 +237,10 @@ class TrackCall:
         return self._session
 
     def _mirror(self, observation: TargetObservation, now_ns: int) -> None:
-        """Apply the answer of the core to the limits to confirm and to lock."""
+        """Apply the answer of the core to the limits and to the open request."""
+        is_proposal = observation.status is TargetStatus.AWAITING_CONFIRMATION
+        self._confirmation.show(observation.candidate_id if is_proposal else None)
+
         match observation.status:
             case TargetStatus.AWAITING_CONFIRMATION if observation.candidate_id is not None:
                 self._deadlines.proposed(observation.candidate_id, now_ns)
@@ -203,5 +248,17 @@ class TrackCall:
                 self._deadlines.proposal_ended(now_ns)
             case TargetStatus.LOCKED:
                 self._deadlines.locked(now_ns)
+                if not self._is_locked:
+                    self._is_locked = True
+                    self._log(f"the target {observation.candidate_id} is locked")
             case _:
                 pass
+
+    def _end(self, reason: str) -> None:
+        self._is_ended = True
+        self._log(f"the call ended with {reason}")
+
+    def _log(self, message: str) -> None:
+        # The slot exists from the first event that a call accepts until close().
+        robot_id = None if self._slot is None else self._slot[0]
+        _LOG.info("robot %s: %s", robot_id, message)

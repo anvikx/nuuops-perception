@@ -12,6 +12,7 @@ from nuuops_perception.rpc.inference_worker import InferenceWorker
 from nuuops_perception.rpc.perception_service import PerceptionService
 from nuuops_perception.rpc.robot_authorizer import RobotAuthorizer
 from nuuops_perception.rpc.server_binding import ServerBinding
+from nuuops_perception.service.background_memory import BackgroundMemory
 from nuuops_perception.service.perception_session import PerceptionSession
 from nuuops_perception.wire.v1 import perception_pb2_grpc as pb_grpc
 
@@ -25,6 +26,7 @@ _SERVER_OPTIONS = (("grpc.so_reuseport", 0),)
 def _create_session(
     network: DrSpaamNetwork,
     map_points_mm: NDArray[np.float64] | None,
+    backgrounds: BackgroundMemory,
     stale_timeout_ns: int,
     miss_tolerance_ns: int,
 ) -> PerceptionSession:
@@ -34,6 +36,7 @@ def _create_session(
         map_points_mm=map_points_mm,
         stale_timeout_ns=stale_timeout_ns,
         miss_tolerance_ns=miss_tolerance_ns,
+        backgrounds=backgrounds,
     )
 
 
@@ -55,7 +58,9 @@ class PerceptionServer:
         self._stop_grace_s = stop_grace_s
         self._worker = InferenceWorker()
         self._server = aio.server(options=_SERVER_OPTIONS)
-        session_factory = partial(_create_session, network, map_points_mm)
+        # Only core jobs touch the memory, and they all run on the one thread of the worker.
+        backgrounds = BackgroundMemory()
+        session_factory = partial(_create_session, network, map_points_mm, backgrounds)
         service = PerceptionService(authorizer, self._worker, session_factory)
         pb_grpc.add_PerceptionServicer_to_server(service, self._server)
 

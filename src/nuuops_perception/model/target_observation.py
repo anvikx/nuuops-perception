@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from nuuops_perception.model.position_source import PositionSource
 from nuuops_perception.model.scan_frame import INT64_MAX
+from nuuops_perception.model.search_state import SearchState
 from nuuops_perception.model.target_status import TargetStatus
 from nuuops_perception.model.validation import check_finite_pair, check_int
 
@@ -44,6 +45,17 @@ def _check_measurement(source: object, age_ns: object) -> None:
         raise ValueError(msg)
 
 
+def _check_search_state(value: object, status: TargetStatus) -> None:
+    if value is None:
+        return
+    if type(value) is not SearchState:
+        msg = f"search_state must be a SearchState, not {type(value).__name__}"
+        raise TypeError(msg)
+    if status is not TargetStatus.ACQUIRING:
+        msg = f"{status} forbids search_state"
+        raise ValueError(msg)
+
+
 def _check_status(value: object) -> None:
     # A plain str compares equal to a StrEnum member, so check the type.
     if type(value) is not TargetStatus:
@@ -62,6 +74,9 @@ class TargetObservation:
     scan did not show the target. measurement_age_ns is the scan time since the last scan that
     did, and 0 for MEASURED. It does not include the time since the processed scan.
 
+    search_state is only for ACQUIRING. A watch always gives it, and a search without a watch
+    never does.
+
     Raises:
         TypeError: A field has the wrong type.
         ValueError: A value is invalid, or a field does not agree with the status.
@@ -75,6 +90,7 @@ class TargetObservation:
     velocity_mm_s: tuple[float, float] | None = None
     position_source: PositionSource | None = None
     measurement_age_ns: int | None = None
+    search_state: SearchState | None = None
 
     def __post_init__(self) -> None:
         _check_status(self.status)
@@ -88,6 +104,7 @@ class TargetObservation:
         if self.velocity_mm_s is not None:
             check_finite_pair("velocity_mm_s", self.velocity_mm_s)
         _check_measurement(self.position_source, self.measurement_age_ns)
+        _check_search_state(self.search_state, self.status)
         self._check_fields_for_status()
 
     def _check_fields_for_status(self) -> None:

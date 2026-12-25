@@ -1,5 +1,6 @@
 """Acquisition and target lock lifecycle for a parked robot."""
 
+import logging
 from collections.abc import Callable
 from dataclasses import replace
 from math import dist
@@ -9,15 +10,20 @@ from uuid import uuid4
 from nuuops_perception.model.acquisition_zone import AcquisitionZone
 from nuuops_perception.model.ambiguous_match import AmbiguousMatch
 from nuuops_perception.model.diagnostics.scan_outcome import ScanOutcome
+from nuuops_perception.model.laser_pose import LaserPose
+from nuuops_perception.model.parked_place import ParkedPlace
 from nuuops_perception.model.person_candidate import PersonCandidate
 from nuuops_perception.model.position_source import PositionSource
 from nuuops_perception.model.scan_frame import INT64_MAX, ScanFrame
+from nuuops_perception.model.search_state import SearchState
 from nuuops_perception.model.target_observation import TargetObservation
 from nuuops_perception.model.target_status import TargetStatus
 from nuuops_perception.model.validation import check_int
 from nuuops_perception.port.person_detector import PersonDetector
 from nuuops_perception.port.target_tracker import TargetTracker
+from nuuops_perception.service.background_memory import BackgroundMemory
 from nuuops_perception.service.diagnostic_recorder import DiagnosticRecorder
+from nuuops_perception.service.place_background import PlaceBackground
 from nuuops_perception.service.scan_background import ScanBackground
 
 DEFAULT_STALE_TIMEOUT_NS = 500_000_000
@@ -27,6 +33,10 @@ DEFAULT_BACKGROUND_DURATION_NS = 3_000_000_000
 MIN_STABLE_FRAMES = 3
 # A proposal that drifts farther than this from where it first appeared is not stable.
 STABLE_RADIUS_MM = 150.0
+# Bounds the log line of an ambiguous end.
+MAX_LOGGED_PERSONS = 5
+
+_LOG = logging.getLogger(__name__)
 
 _PENDING = (TargetStatus.ACQUIRING, TargetStatus.AWAITING_CONFIRMATION)
 _ACTIVE = (*_PENDING, TargetStatus.LOCKED)
@@ -36,12 +46,15 @@ class PerceptionSession:
     """Track at most one operator-confirmed target. Not thread safe: one owner calls it.
 
     Every method returns the observation that is valid after the call. After LOST, AMBIGUOUS
-    or STALE, only acquire() starts a new acquisition.
+    or STALE, only acquire() or watch() starts a new acquisition.
 
     All durations except stale_timeout_ns are scan time. For background_duration_ns after
     acquire(), the session learns the static surroundings and proposes nothing. The acquisition
     zone must be empty in that time. The background applies to the search only, so it cannot
     hide a locked person who stops.
+
+    A watch uses the background of its parked place again, if backgrounds holds one that fits
+    the first scan. Sessions share that memory, so they must run on one thread.
 
     A target without a matching scan is PREDICTED for at most miss_tolerance_ns.
     """
@@ -58,6 +71,7 @@ class PerceptionSession:
         miss_tolerance_ns: int = DEFAULT_MISS_TOLERANCE_NS,
         background_duration_ns: int = DEFAULT_BACKGROUND_DURATION_NS,
         diagnostics: DiagnosticRecorder | None = None,
+        backgrounds: BackgroundMemory | None = None,
     ) -> None:
         check_int("stale_timeout_ns", stale_timeout_ns, 1, INT64_MAX)
         check_int("stable_duration_ns", stable_duration_ns, 1, INT64_MAX)
@@ -80,6 +94,10 @@ class PerceptionSession:
         self._last_frame: ScanFrame | None = None
         self._last_elapsed_ns: int | None = None
         self._background = ScanBackground(background_duration_ns)
+        self._backgrounds = BackgroundMemory() if backgrounds is None else backgrounds
+        # Only a watch has a place. Its background comes with the pose of the first scan.
+        self._place: ParkedPlace | None = None
+        self._place_background: PlaceBackground | None = None
         self._detector = detector_factory()
         self._tracker: TargetTracker | None = None
         self._clear_target()
@@ -91,17 +109,19 @@ class PerceptionSession:
             TypeError: stream_id is not an int.
             ValueError: stream_id is out of range.
         """
-        check_int("stream_id", stream_id, 0, INT64_MAX)
-        self._finish(TargetStatus.ACQUIRING)
-        self._stream_id = stream_id
-        self._zone = zone
-        self._deadline_ns = self._clock_ns() + self._stale_timeout_ns
-        self._last_elapsed_ns = None
-        self._background = ScanBackground(self._background_duration_ns)
-        # A detector remembers the scans of its search, so each search gets a new one.
-        self._detector = self._detector_factory()
+        return self._start_search(stream_id, zone, None)
 
-        return self._observation
+    def watch(self, stream_id: int, zone: AcquisitionZone, place: ParkedPlace) -> TargetObservation:
+        """Drop any target and look for a new one, and say what the search sees.
+
+        The laser must stay where it is until the lock. If its pose changes, the watch drops
+        the candidate and learns the surroundings again.
+
+        Raises:
+            TypeError: stream_id is not an int.
+            ValueError: stream_id is out of range.
+        """
+        return self._start_search(stream_id, zone, place)
 
     def observe(
         self, frame: ScanFrame, *, age_ns: int = 0, waited_ns: int = 0
@@ -167,6 +187,23 @@ class PerceptionSession:
         self._expire()
         if stream_id == self._stream_id and self._observation.status in _ACTIVE:
             self._finish(TargetStatus.LOST)
+
+        return self._observation
+
+    def _start_search(
+        self, stream_id: int, zone: AcquisitionZone, place: ParkedPlace | None
+    ) -> TargetObservation:
+        check_int("stream_id", stream_id, 0, INT64_MAX)
+        self._place = place
+        self._place_background = None
+        self._keep_searching(SearchState.LEARNING)
+        self._stream_id = stream_id
+        self._zone = zone
+        self._deadline_ns = self._clock_ns() + self._stale_timeout_ns
+        self._last_elapsed_ns = None
+        self._background = ScanBackground(self._background_duration_ns)
+        # A detector remembers the scans of its search, so each search gets a new one.
+        self._detector = self._detector_factory()
 
         return self._observation
 
@@ -240,7 +277,7 @@ class PerceptionSession:
 
     def _search(self, frame: ScanFrame) -> None:
         zone = self._zone
-        foreground = self._background.extract_foreground(frame)
+        foreground = self._extract_foreground(frame)
         if zone is None or foreground is None:
             return
 
@@ -249,16 +286,46 @@ class PerceptionSession:
             candidate for candidate in candidates if zone.contains(candidate.position_mm)
         )
         if len(in_zone) > 1:
-            self._finish(TargetStatus.ACQUIRING)
+            self._keep_searching(SearchState.SEVERAL)
             return
 
         if self._extend_proposal(frame, in_zone):
             self._propose(frame)
             return
 
-        self._finish(TargetStatus.ACQUIRING)
         if in_zone:
+            self._keep_searching(SearchState.ONE_UNSTABLE)
             self._start_proposal(frame, in_zone[0].position_mm)
+        else:
+            self._keep_searching(SearchState.NOBODY)
+
+    def _extract_foreground(self, frame: ScanFrame) -> ScanFrame | None:
+        """Return the scan without background points, or None while the background is learned."""
+        if self._place is None:
+            return self._background.extract_foreground(frame)
+
+        background = self._place_background
+        if background is None or not background.is_at(frame.laser_pose):
+            background = self._enter_pose(self._place, frame.laser_pose)
+
+        foreground = background.extract_foreground(frame)
+        if foreground is not None:
+            self._backgrounds.keep(background)
+        return foreground
+
+    def _enter_pose(self, place: ParkedPlace, pose: LaserPose) -> PlaceBackground:
+        """Take the kept background of this pose, or start to learn a new one."""
+        if self._place_background is not None:
+            _LOG.info("robot %s: the pose changed, the watch starts again", place.robot_id)
+            self._keep_searching(SearchState.LEARNING)
+            # The old detector remembers scans from the old pose.
+            self._detector = self._detector_factory()
+
+        background = self._backgrounds.recall(place, pose)
+        if background is None:
+            background = PlaceBackground(place, pose, self._background_duration_ns)
+        self._place_background = background
+        return background
 
     def _start_proposal(self, frame: ScanFrame, position_mm: tuple[float, float]) -> None:
         self._tracker = self._tracker_factory(position_mm, frame.elapsed_ns)
@@ -296,11 +363,33 @@ class PerceptionSession:
 
     def _follow(self, frame: ScanFrame, candidates: tuple[PersonCandidate, ...]) -> None:
         candidate_id = self._observation.candidate_id
-        if candidate_id is None or not self._advance(frame, candidates):
+        try:
+            is_followed = candidate_id is not None and self._advance(frame, candidates)
+        except AmbiguousMatch:
+            self._log_nearest(candidates)
+            raise
+        if candidate_id is None or not is_followed:
             self._finish(TargetStatus.LOST)
             return
 
         self._show(frame, TargetStatus.LOCKED, candidate_id, self._velocity_mm_s)
+
+    def _log_nearest(self, candidates: tuple[PersonCandidate, ...]) -> None:
+        """Log the persons nearest to the target, which can explain an ambiguous end."""
+        nearest = sorted(
+            candidates, key=lambda candidate: dist(candidate.position_mm, self._position_mm)
+        )
+        x_mm, y_mm = self._position_mm
+        _LOG.info(
+            "the target at (%.0f, %.0f) is ambiguous. Nearest of %d persons: %s",
+            x_mm,
+            y_mm,
+            len(candidates),
+            ", ".join(
+                "({:.0f}, {:.0f}) score {:.2f}".format(*candidate.position_mm, candidate.score)
+                for candidate in nearest[:MAX_LOGGED_PERSONS]
+            ),
+        )
 
     def _advance(self, frame: ScanFrame, candidates: tuple[PersonCandidate, ...]) -> bool:
         """Update the target from the scan, or predict it. False when it is missed for too long."""
@@ -341,6 +430,13 @@ class PerceptionSession:
         judged_at_ns = self._clock_ns() - waited_ns
         if self._observation.status in _ACTIVE and judged_at_ns >= self._deadline_ns:
             self._finish(TargetStatus.STALE)
+
+    def _keep_searching(self, state: SearchState) -> None:
+        """Drop the candidate and search on. Only a watch reports the state."""
+        self._clear_target()
+        self._observation = TargetObservation(
+            TargetStatus.ACQUIRING, search_state=None if self._place is None else state
+        )
 
     def _finish(self, status: TargetStatus) -> None:
         self._clear_target()

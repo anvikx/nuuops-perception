@@ -11,6 +11,7 @@ from nuuops_perception.detection.dr_spaam_detector import DrSpaamDetector
 from nuuops_perception.detection.dr_spaam_network import DrSpaamNetwork
 from nuuops_perception.detection.map_filtered_detector import MapFilteredDetector
 from nuuops_perception.port.person_detector import PersonDetector
+from nuuops_perception.service.background_memory import BackgroundMemory
 from nuuops_perception.service.diagnostic_recorder import DiagnosticRecorder
 from nuuops_perception.service.perception_session import (
     DEFAULT_BACKGROUND_DURATION_NS,
@@ -33,6 +34,7 @@ def create_session(  # noqa: PLR0913
     miss_tolerance_ns: int = DEFAULT_MISS_TOLERANCE_NS,
     background_duration_ns: int = DEFAULT_BACKGROUND_DURATION_NS,
     diagnostics: DiagnosticRecorder | None = None,
+    backgrounds: BackgroundMemory | None = None,
 ) -> PerceptionSession:
     """Create a session with DR-SPAAM person detection and Stone Soup tracking.
 
@@ -41,6 +43,9 @@ def create_session(  # noqa: PLR0913
 
     Give the static map points to drop the persons that the map explains. The recorder keeps
     the persons from before this filter.
+
+    Give the same backgrounds to the sessions of one thread, so that a watch can use the
+    background of an earlier watch at its parked place.
     """
 
     def create_detector() -> PersonDetector:
@@ -58,4 +63,5 @@ def create_session(  # noqa: PLR0913
         miss_tolerance_ns=miss_tolerance_ns,
         background_duration_ns=background_duration_ns,
         diagnostics=diagnostics,
+        backgrounds=backgrounds,
     )

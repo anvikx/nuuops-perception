@@ -29,6 +29,31 @@ else:
 
 DESCRIPTOR: _descriptor.FileDescriptor
 
+class _SearchState:
+    ValueType = _typing.NewType("ValueType", _builtins.int)
+    V: _TypeAlias = ValueType  # noqa: Y015
+
+class _SearchStateEnumTypeWrapper(_enum_type_wrapper._EnumTypeWrapper[_SearchState.ValueType], _builtins.type):
+    DESCRIPTOR: _descriptor.EnumDescriptor
+    SEARCH_STATE_UNSPECIFIED: _SearchState.ValueType  # 0
+    SEARCH_STATE_LEARNING: _SearchState.ValueType  # 1
+    """The server learns the background and cannot see a person."""
+    SEARCH_STATE_NOBODY: _SearchState.ValueType  # 2
+    SEARCH_STATE_ONE_UNSTABLE: _SearchState.ValueType  # 3
+    """One person is in the zone, but is not stable enough for a candidate."""
+    SEARCH_STATE_SEVERAL: _SearchState.ValueType  # 4
+
+class SearchState(_SearchState, metaclass=_SearchStateEnumTypeWrapper): ...
+
+SEARCH_STATE_UNSPECIFIED: SearchState.ValueType  # 0
+SEARCH_STATE_LEARNING: SearchState.ValueType  # 1
+"""The server learns the background and cannot see a person."""
+SEARCH_STATE_NOBODY: SearchState.ValueType  # 2
+SEARCH_STATE_ONE_UNSTABLE: SearchState.ValueType  # 3
+"""One person is in the zone, but is not stable enough for a candidate."""
+SEARCH_STATE_SEVERAL: SearchState.ValueType  # 4
+Global___SearchState: _TypeAlias = SearchState  # noqa: Y015
+
 class _TargetStatus:
     ValueType = _typing.NewType("ValueType", _builtins.int)
     V: _TypeAlias = ValueType  # noqa: Y015
@@ -123,6 +148,8 @@ class ClientEvent(_message.Message):
     CONFIRM_FIELD_NUMBER: _builtins.int
     CANCEL_FIELD_NUMBER: _builtins.int
     INTERRUPTED_FIELD_NUMBER: _builtins.int
+    REQUEST_CONFIRMATION_FIELD_NUMBER: _builtins.int
+    WITHDRAW_CONFIRMATION_FIELD_NUMBER: _builtins.int
     request_id: _builtins.int
     """Starts at 1 and increases within the call. Gaps are valid."""
     @_builtins.property
@@ -135,6 +162,10 @@ class ClientEvent(_message.Message):
     def cancel(self) -> Global___CancelTracking: ...
     @_builtins.property
     def interrupted(self) -> Global___StreamInterrupted: ...
+    @_builtins.property
+    def request_confirmation(self) -> Global___RequestConfirmation: ...
+    @_builtins.property
+    def withdraw_confirmation(self) -> Global___WithdrawConfirmation: ...
     def __init__(
         self,
         *,
@@ -144,14 +175,16 @@ class ClientEvent(_message.Message):
         confirm: Global___ConfirmTarget | None = ...,
         cancel: Global___CancelTracking | None = ...,
         interrupted: Global___StreamInterrupted | None = ...,
+        request_confirmation: Global___RequestConfirmation | None = ...,
+        withdraw_confirmation: Global___WithdrawConfirmation | None = ...,
     ) -> None: ...
-    _HasFieldArgType: _TypeAlias = _typing.Literal["_request_id", b"_request_id", "acquire", b"acquire", "cancel", b"cancel", "confirm", b"confirm", "interrupted", b"interrupted", "payload", b"payload", "request_id", b"request_id", "scan", b"scan"]  # noqa: Y015
+    _HasFieldArgType: _TypeAlias = _typing.Literal["_request_id", b"_request_id", "acquire", b"acquire", "cancel", b"cancel", "confirm", b"confirm", "interrupted", b"interrupted", "payload", b"payload", "request_confirmation", b"request_confirmation", "request_id", b"request_id", "scan", b"scan", "withdraw_confirmation", b"withdraw_confirmation"]  # noqa: Y015
     def HasField(self, field_name: _HasFieldArgType) -> _builtins.bool: ...
-    _ClearFieldArgType: _TypeAlias = _typing.Literal["_request_id", b"_request_id", "acquire", b"acquire", "cancel", b"cancel", "confirm", b"confirm", "interrupted", b"interrupted", "payload", b"payload", "request_id", b"request_id", "scan", b"scan"]  # noqa: Y015
+    _ClearFieldArgType: _TypeAlias = _typing.Literal["_request_id", b"_request_id", "acquire", b"acquire", "cancel", b"cancel", "confirm", b"confirm", "interrupted", b"interrupted", "payload", b"payload", "request_confirmation", b"request_confirmation", "request_id", b"request_id", "scan", b"scan", "withdraw_confirmation", b"withdraw_confirmation"]  # noqa: Y015
     def ClearField(self, field_name: _ClearFieldArgType) -> None: ...
     _WhichOneofReturnType__request_id: _TypeAlias = _typing.Literal["request_id"]  # noqa: Y015
     _WhichOneofArgType__request_id: _TypeAlias = _typing.Literal["_request_id", b"_request_id"]  # noqa: Y015
-    _WhichOneofReturnType_payload: _TypeAlias = _typing.Literal["acquire", "scan", "confirm", "cancel", "interrupted"]  # noqa: Y015
+    _WhichOneofReturnType_payload: _TypeAlias = _typing.Literal["acquire", "scan", "confirm", "cancel", "interrupted", "request_confirmation", "withdraw_confirmation"]  # noqa: Y015
     _WhichOneofArgType_payload: _TypeAlias = _typing.Literal["payload", b"payload"]  # noqa: Y015
     @_typing.overload
     def WhichOneof(self, oneof_group: _WhichOneofArgType__request_id) -> _WhichOneofReturnType__request_id | None: ...
@@ -170,6 +203,7 @@ class AcquireTarget(_message.Message):
     STREAM_ID_FIELD_NUMBER: _builtins.int
     STALE_TIMEOUT_NS_FIELD_NUMBER: _builtins.int
     MISS_TOLERANCE_NS_FIELD_NUMBER: _builtins.int
+    WATCH_FIELD_NUMBER: _builtins.int
     radius_mm: _builtins.float
     robot_id: _builtins.str
     stream_id: _builtins.int
@@ -184,6 +218,12 @@ class AcquireTarget(_message.Message):
     def center(self) -> Global___PositionMm:
         """Circular zone in which the server searches for one person."""
 
+    @_builtins.property
+    def watch(self) -> Global___ParkedWatch:
+        """Present: the call is a watch. It has no limit to lock, and a candidate can
+        be locked only after RequestConfirmation.
+        """
+
     def __init__(
         self,
         *,
@@ -193,10 +233,11 @@ class AcquireTarget(_message.Message):
         stream_id: _builtins.int | None = ...,
         stale_timeout_ns: _builtins.int | None = ...,
         miss_tolerance_ns: _builtins.int | None = ...,
+        watch: Global___ParkedWatch | None = ...,
     ) -> None: ...
-    _HasFieldArgType: _TypeAlias = _typing.Literal["_miss_tolerance_ns", b"_miss_tolerance_ns", "_radius_mm", b"_radius_mm", "_robot_id", b"_robot_id", "_stale_timeout_ns", b"_stale_timeout_ns", "_stream_id", b"_stream_id", "center", b"center", "miss_tolerance_ns", b"miss_tolerance_ns", "radius_mm", b"radius_mm", "robot_id", b"robot_id", "stale_timeout_ns", b"stale_timeout_ns", "stream_id", b"stream_id"]  # noqa: Y015
+    _HasFieldArgType: _TypeAlias = _typing.Literal["_miss_tolerance_ns", b"_miss_tolerance_ns", "_radius_mm", b"_radius_mm", "_robot_id", b"_robot_id", "_stale_timeout_ns", b"_stale_timeout_ns", "_stream_id", b"_stream_id", "center", b"center", "miss_tolerance_ns", b"miss_tolerance_ns", "radius_mm", b"radius_mm", "robot_id", b"robot_id", "stale_timeout_ns", b"stale_timeout_ns", "stream_id", b"stream_id", "watch", b"watch"]  # noqa: Y015
     def HasField(self, field_name: _HasFieldArgType) -> _builtins.bool: ...
-    _ClearFieldArgType: _TypeAlias = _typing.Literal["_miss_tolerance_ns", b"_miss_tolerance_ns", "_radius_mm", b"_radius_mm", "_robot_id", b"_robot_id", "_stale_timeout_ns", b"_stale_timeout_ns", "_stream_id", b"_stream_id", "center", b"center", "miss_tolerance_ns", b"miss_tolerance_ns", "radius_mm", b"radius_mm", "robot_id", b"robot_id", "stale_timeout_ns", b"stale_timeout_ns", "stream_id", b"stream_id"]  # noqa: Y015
+    _ClearFieldArgType: _TypeAlias = _typing.Literal["_miss_tolerance_ns", b"_miss_tolerance_ns", "_radius_mm", b"_radius_mm", "_robot_id", b"_robot_id", "_stale_timeout_ns", b"_stale_timeout_ns", "_stream_id", b"_stream_id", "center", b"center", "miss_tolerance_ns", b"miss_tolerance_ns", "radius_mm", b"radius_mm", "robot_id", b"robot_id", "stale_timeout_ns", b"stale_timeout_ns", "stream_id", b"stream_id", "watch", b"watch"]  # noqa: Y015
     def ClearField(self, field_name: _ClearFieldArgType) -> None: ...
     _WhichOneofReturnType__miss_tolerance_ns: _TypeAlias = _typing.Literal["miss_tolerance_ns"]  # noqa: Y015
     _WhichOneofArgType__miss_tolerance_ns: _TypeAlias = _typing.Literal["_miss_tolerance_ns", b"_miss_tolerance_ns"]  # noqa: Y015
@@ -220,6 +261,31 @@ class AcquireTarget(_message.Message):
     def WhichOneof(self, oneof_group: _WhichOneofArgType__stream_id) -> _WhichOneofReturnType__stream_id | None: ...
 
 Global___AcquireTarget: _TypeAlias = AcquireTarget  # noqa: Y015
+
+@_typing.final
+class ParkedWatch(_message.Message):
+    DESCRIPTOR: _descriptor.Descriptor
+
+    PARKED_PLACE_ID_FIELD_NUMBER: _builtins.int
+    parked_place_id: _builtins.str
+    """Unique for each stop of the robot, also after a client restart. The server
+    keeps the learned background for a later watch only when this id is the
+    same and the laser pose has not changed. A new id starts a new learning.
+    """
+    def __init__(
+        self,
+        *,
+        parked_place_id: _builtins.str | None = ...,
+    ) -> None: ...
+    _HasFieldArgType: _TypeAlias = _typing.Literal["_parked_place_id", b"_parked_place_id", "parked_place_id", b"parked_place_id"]  # noqa: Y015
+    def HasField(self, field_name: _HasFieldArgType) -> _builtins.bool: ...
+    _ClearFieldArgType: _TypeAlias = _typing.Literal["_parked_place_id", b"_parked_place_id", "parked_place_id", b"parked_place_id"]  # noqa: Y015
+    def ClearField(self, field_name: _ClearFieldArgType) -> None: ...
+    _WhichOneofReturnType__parked_place_id: _TypeAlias = _typing.Literal["parked_place_id"]  # noqa: Y015
+    _WhichOneofArgType__parked_place_id: _TypeAlias = _typing.Literal["_parked_place_id", b"_parked_place_id"]  # noqa: Y015
+    def WhichOneof(self, oneof_group: _WhichOneofArgType__parked_place_id) -> _WhichOneofReturnType__parked_place_id | None: ...
+
+Global___ParkedWatch: _TypeAlias = ParkedWatch  # noqa: Y015
 
 @_typing.final
 class ScanFrame(_message.Message):
@@ -424,6 +490,48 @@ class ConfirmTarget(_message.Message):
 Global___ConfirmTarget: _TypeAlias = ConfirmTarget  # noqa: Y015
 
 @_typing.final
+class RequestConfirmation(_message.Message):
+    """Starts the limit to confirm for the current candidate of a watch. Another
+    candidate_id starts nothing.
+    """
+
+    DESCRIPTOR: _descriptor.Descriptor
+
+    CANDIDATE_ID_FIELD_NUMBER: _builtins.int
+    candidate_id: _builtins.str
+    def __init__(
+        self,
+        *,
+        candidate_id: _builtins.str | None = ...,
+    ) -> None: ...
+    _HasFieldArgType: _TypeAlias = _typing.Literal["_candidate_id", b"_candidate_id", "candidate_id", b"candidate_id"]  # noqa: Y015
+    def HasField(self, field_name: _HasFieldArgType) -> _builtins.bool: ...
+    _ClearFieldArgType: _TypeAlias = _typing.Literal["_candidate_id", b"_candidate_id", "candidate_id", b"candidate_id"]  # noqa: Y015
+    def ClearField(self, field_name: _ClearFieldArgType) -> None: ...
+    _WhichOneofReturnType__candidate_id: _TypeAlias = _typing.Literal["candidate_id"]  # noqa: Y015
+    _WhichOneofArgType__candidate_id: _TypeAlias = _typing.Literal["_candidate_id", b"_candidate_id"]  # noqa: Y015
+    def WhichOneof(self, oneof_group: _WhichOneofArgType__candidate_id) -> _WhichOneofReturnType__candidate_id | None: ...
+
+Global___RequestConfirmation: _TypeAlias = RequestConfirmation  # noqa: Y015
+
+@_typing.final
+class WithdrawConfirmation(_message.Message):
+    """Ends the open request of a watch. The watch and its candidate continue."""
+
+    DESCRIPTOR: _descriptor.Descriptor
+
+    def __init__(
+        self,
+    ) -> None: ...
+    _HasFieldArgType: _TypeAlias = _Never  # noqa: Y015
+    def HasField(self, field_name: _HasFieldArgType) -> _builtins.bool: ...
+    _ClearFieldArgType: _TypeAlias = _Never  # noqa: Y015
+    def ClearField(self, field_name: _ClearFieldArgType) -> None: ...
+    def WhichOneof(self, oneof_group: _Never) -> None: ...
+
+Global___WithdrawConfirmation: _TypeAlias = WithdrawConfirmation  # noqa: Y015
+
+@_typing.final
 class CancelTracking(_message.Message):
     """The call identifies the acquisition, so the message has no field."""
 
@@ -502,6 +610,8 @@ class TargetObservation(_message.Message):
     POLICY_EXPIRY_FIELD_NUMBER: _builtins.int
     POSITION_SOURCE_FIELD_NUMBER: _builtins.int
     MEASUREMENT_AGE_NS_FIELD_NUMBER: _builtins.int
+    SEARCH_STATE_FIELD_NUMBER: _builtins.int
+    CONFIRMATION_LEFT_NS_FIELD_NUMBER: _builtins.int
     status: Global___TargetStatus.ValueType
     source_sequence: _builtins.int
     """Sequence of the processed scan that this observation is based on."""
@@ -518,6 +628,14 @@ class TargetObservation(_message.Message):
     measurement_age_ns: _builtins.int
     """Stream time between the processed scan and the scan of the last measured
     match. Zero for MEASURED, more than zero for PREDICTED.
+    """
+    search_state: Global___SearchState.ValueType
+    """Present only on ACQUIRING in a watch. A client that needs a watch must end
+    the call when it is absent, because an older server ignores the watch.
+    """
+    confirmation_left_ns: _builtins.int
+    """Present only on AWAITING_CONFIRMATION in a watch while a request is open.
+    Time left to confirm, on the server clock.
     """
     @_builtins.property
     def position(self) -> Global___PositionMm: ...
@@ -537,13 +655,17 @@ class TargetObservation(_message.Message):
         policy_expiry: Global___PolicyExpiry.ValueType | None = ...,
         position_source: Global___PositionSource.ValueType | None = ...,
         measurement_age_ns: _builtins.int | None = ...,
+        search_state: Global___SearchState.ValueType | None = ...,
+        confirmation_left_ns: _builtins.int | None = ...,
     ) -> None: ...
-    _HasFieldArgType: _TypeAlias = _typing.Literal["_candidate_id", b"_candidate_id", "_measurement_age_ns", b"_measurement_age_ns", "_policy_expiry", b"_policy_expiry", "_position_source", b"_position_source", "_processing_ns", b"_processing_ns", "_source_sequence", b"_source_sequence", "_status", b"_status", "candidate_id", b"candidate_id", "measurement_age_ns", b"measurement_age_ns", "policy_expiry", b"policy_expiry", "position", b"position", "position_source", b"position_source", "processing_ns", b"processing_ns", "source_sequence", b"source_sequence", "status", b"status", "velocity", b"velocity"]  # noqa: Y015
+    _HasFieldArgType: _TypeAlias = _typing.Literal["_candidate_id", b"_candidate_id", "_confirmation_left_ns", b"_confirmation_left_ns", "_measurement_age_ns", b"_measurement_age_ns", "_policy_expiry", b"_policy_expiry", "_position_source", b"_position_source", "_processing_ns", b"_processing_ns", "_search_state", b"_search_state", "_source_sequence", b"_source_sequence", "_status", b"_status", "candidate_id", b"candidate_id", "confirmation_left_ns", b"confirmation_left_ns", "measurement_age_ns", b"measurement_age_ns", "policy_expiry", b"policy_expiry", "position", b"position", "position_source", b"position_source", "processing_ns", b"processing_ns", "search_state", b"search_state", "source_sequence", b"source_sequence", "status", b"status", "velocity", b"velocity"]  # noqa: Y015
     def HasField(self, field_name: _HasFieldArgType) -> _builtins.bool: ...
-    _ClearFieldArgType: _TypeAlias = _typing.Literal["_candidate_id", b"_candidate_id", "_measurement_age_ns", b"_measurement_age_ns", "_policy_expiry", b"_policy_expiry", "_position_source", b"_position_source", "_processing_ns", b"_processing_ns", "_source_sequence", b"_source_sequence", "_status", b"_status", "candidate_id", b"candidate_id", "measurement_age_ns", b"measurement_age_ns", "policy_expiry", b"policy_expiry", "position", b"position", "position_source", b"position_source", "processing_ns", b"processing_ns", "source_sequence", b"source_sequence", "status", b"status", "velocity", b"velocity"]  # noqa: Y015
+    _ClearFieldArgType: _TypeAlias = _typing.Literal["_candidate_id", b"_candidate_id", "_confirmation_left_ns", b"_confirmation_left_ns", "_measurement_age_ns", b"_measurement_age_ns", "_policy_expiry", b"_policy_expiry", "_position_source", b"_position_source", "_processing_ns", b"_processing_ns", "_search_state", b"_search_state", "_source_sequence", b"_source_sequence", "_status", b"_status", "candidate_id", b"candidate_id", "confirmation_left_ns", b"confirmation_left_ns", "measurement_age_ns", b"measurement_age_ns", "policy_expiry", b"policy_expiry", "position", b"position", "position_source", b"position_source", "processing_ns", b"processing_ns", "search_state", b"search_state", "source_sequence", b"source_sequence", "status", b"status", "velocity", b"velocity"]  # noqa: Y015
     def ClearField(self, field_name: _ClearFieldArgType) -> None: ...
     _WhichOneofReturnType__candidate_id: _TypeAlias = _typing.Literal["candidate_id"]  # noqa: Y015
     _WhichOneofArgType__candidate_id: _TypeAlias = _typing.Literal["_candidate_id", b"_candidate_id"]  # noqa: Y015
+    _WhichOneofReturnType__confirmation_left_ns: _TypeAlias = _typing.Literal["confirmation_left_ns"]  # noqa: Y015
+    _WhichOneofArgType__confirmation_left_ns: _TypeAlias = _typing.Literal["_confirmation_left_ns", b"_confirmation_left_ns"]  # noqa: Y015
     _WhichOneofReturnType__measurement_age_ns: _TypeAlias = _typing.Literal["measurement_age_ns"]  # noqa: Y015
     _WhichOneofArgType__measurement_age_ns: _TypeAlias = _typing.Literal["_measurement_age_ns", b"_measurement_age_ns"]  # noqa: Y015
     _WhichOneofReturnType__policy_expiry: _TypeAlias = _typing.Literal["policy_expiry"]  # noqa: Y015
@@ -552,12 +674,16 @@ class TargetObservation(_message.Message):
     _WhichOneofArgType__position_source: _TypeAlias = _typing.Literal["_position_source", b"_position_source"]  # noqa: Y015
     _WhichOneofReturnType__processing_ns: _TypeAlias = _typing.Literal["processing_ns"]  # noqa: Y015
     _WhichOneofArgType__processing_ns: _TypeAlias = _typing.Literal["_processing_ns", b"_processing_ns"]  # noqa: Y015
+    _WhichOneofReturnType__search_state: _TypeAlias = _typing.Literal["search_state"]  # noqa: Y015
+    _WhichOneofArgType__search_state: _TypeAlias = _typing.Literal["_search_state", b"_search_state"]  # noqa: Y015
     _WhichOneofReturnType__source_sequence: _TypeAlias = _typing.Literal["source_sequence"]  # noqa: Y015
     _WhichOneofArgType__source_sequence: _TypeAlias = _typing.Literal["_source_sequence", b"_source_sequence"]  # noqa: Y015
     _WhichOneofReturnType__status: _TypeAlias = _typing.Literal["status"]  # noqa: Y015
     _WhichOneofArgType__status: _TypeAlias = _typing.Literal["_status", b"_status"]  # noqa: Y015
     @_typing.overload
     def WhichOneof(self, oneof_group: _WhichOneofArgType__candidate_id) -> _WhichOneofReturnType__candidate_id | None: ...
+    @_typing.overload
+    def WhichOneof(self, oneof_group: _WhichOneofArgType__confirmation_left_ns) -> _WhichOneofReturnType__confirmation_left_ns | None: ...
     @_typing.overload
     def WhichOneof(self, oneof_group: _WhichOneofArgType__measurement_age_ns) -> _WhichOneofReturnType__measurement_age_ns | None: ...
     @_typing.overload
@@ -566,6 +692,8 @@ class TargetObservation(_message.Message):
     def WhichOneof(self, oneof_group: _WhichOneofArgType__position_source) -> _WhichOneofReturnType__position_source | None: ...
     @_typing.overload
     def WhichOneof(self, oneof_group: _WhichOneofArgType__processing_ns) -> _WhichOneofReturnType__processing_ns | None: ...
+    @_typing.overload
+    def WhichOneof(self, oneof_group: _WhichOneofArgType__search_state) -> _WhichOneofReturnType__search_state | None: ...
     @_typing.overload
     def WhichOneof(self, oneof_group: _WhichOneofArgType__source_sequence) -> _WhichOneofReturnType__source_sequence | None: ...
     @_typing.overload

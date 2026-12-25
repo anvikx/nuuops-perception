@@ -1,6 +1,7 @@
 """Observations of the core and time limits of a call as wire observations."""
 
 from nuuops_perception.model.position_source import PositionSource
+from nuuops_perception.model.search_state import SearchState
 from nuuops_perception.model.target_observation import TargetObservation
 from nuuops_perception.model.target_status import TargetStatus
 from nuuops_perception.rpc.call_expiry import CallExpiry
@@ -19,6 +20,12 @@ _WIRE_SOURCE = {
     PositionSource.MEASURED: pb.POSITION_SOURCE_MEASURED,
     PositionSource.PREDICTED: pb.POSITION_SOURCE_PREDICTED,
 }
+_WIRE_SEARCH = {
+    SearchState.LEARNING: pb.SEARCH_STATE_LEARNING,
+    SearchState.NOBODY: pb.SEARCH_STATE_NOBODY,
+    SearchState.ONE_UNSTABLE: pb.SEARCH_STATE_ONE_UNSTABLE,
+    SearchState.SEVERAL: pb.SEARCH_STATE_SEVERAL,
+}
 _WIRE_POLICY = {
     CallExpiry.ACQUISITION: pb.POLICY_EXPIRY_ACQUISITION,
     CallExpiry.CONFIRMATION: pb.POLICY_EXPIRY_CONFIRMATION,
@@ -27,7 +34,11 @@ _WIRE_POLICY = {
 
 
 def encode_observation(
-    observation: TargetObservation, *, scan_sequence: int | None, processing_ns: int | None
+    observation: TargetObservation,
+    *,
+    scan_sequence: int | None,
+    processing_ns: int | None,
+    confirmation_left_ns: int | None = None,
 ) -> pb.TargetObservation:
     """Encode the observation that answers one request.
 
@@ -35,6 +46,8 @@ def encode_observation(
     for each other reply. An accepted scan always labels its reply, because the core omits
     the scan for a status with no target. Each other reply keeps the scan that supports
     the observation, so an ignored scan never labels an older position.
+
+    confirmation_left_ns is the time left of an open request, which only a watch has.
 
     Raises:
         ValueError: The target comes from another scan than the answered one.
@@ -50,6 +63,10 @@ def encode_observation(
         wire.source_sequence = sequence
     if processing_ns is not None:
         wire.processing_ns = processing_ns
+    if confirmation_left_ns is not None:
+        wire.confirmation_left_ns = confirmation_left_ns
+    if observation.search_state is not None:
+        wire.search_state = _WIRE_SEARCH[observation.search_state]
     _encode_target(observation, wire)
     return wire
 

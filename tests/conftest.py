@@ -10,6 +10,7 @@ import torch
 
 from nuuops_perception.detection.dr_spaam_loader import DrSpaamLoader
 from nuuops_perception.detection.dr_spaam_network import DrSpaamNetwork
+from nuuops_perception.model.search_state import SearchState
 from nuuops_perception.model.target_observation import TargetObservation
 from nuuops_perception.model.target_status import TargetStatus
 from nuuops_perception.rpc.server_settings import WEIGHTS_VARIABLE
@@ -26,6 +27,7 @@ class ScriptedSession:
         self.observation = TargetObservation(TargetStatus.ACQUIRING)
         self.on_scan = None
         self.acquired = []
+        self.watched = []
         self.frames = []
         self.ages_ns = []
         self.waits_ns = []
@@ -34,6 +36,13 @@ class ScriptedSession:
 
     def acquire(self, stream_id, zone):
         self.acquired.append((stream_id, zone))
+        return self.observation
+
+    def watch(self, stream_id, zone, place):
+        self.watched.append((stream_id, zone, place))
+        self.observation = TargetObservation(
+            TargetStatus.ACQUIRING, search_state=SearchState.LEARNING
+        )
         return self.observation
 
     def observe(self, frame, *, age_ns=0, waited_ns=0):
