@@ -4,8 +4,13 @@ from collections.abc import Callable
 from functools import partial
 from time import monotonic_ns
 
+import numpy as np
+from numpy.typing import NDArray
+
 from nuuops_perception.detection.dr_spaam_detector import DrSpaamDetector
 from nuuops_perception.detection.dr_spaam_network import DrSpaamNetwork
+from nuuops_perception.detection.map_filtered_detector import MapFilteredDetector
+from nuuops_perception.port.person_detector import PersonDetector
 from nuuops_perception.service.diagnostic_recorder import DiagnosticRecorder
 from nuuops_perception.service.perception_session import (
     DEFAULT_BACKGROUND_DURATION_NS,
@@ -21,6 +26,7 @@ from nuuops_perception.tracking.stone_soup_tracker import StoneSoupTracker
 def create_session(  # noqa: PLR0913
     network: DrSpaamNetwork,
     *,
+    map_points_mm: NDArray[np.float64] | None = None,
     clock_ns: Callable[[], int] = monotonic_ns,
     stale_timeout_ns: int = DEFAULT_STALE_TIMEOUT_NS,
     stable_duration_ns: int = DEFAULT_STABLE_DURATION_NS,
@@ -32,9 +38,19 @@ def create_session(  # noqa: PLR0913
 
     Sessions can share the network, because each search keeps its own scan
     memory. Give a recorder to keep diagnostics of each scan. Use one recorder per session.
+
+    Give the static map points to drop the persons that the map explains. The recorder keeps
+    the persons from before this filter.
     """
+
+    def create_detector() -> PersonDetector:
+        detector = DrSpaamDetector(network, diagnostics)
+        if map_points_mm is None:
+            return detector
+        return MapFilteredDetector(detector, map_points_mm)
+
     return PerceptionSession(
-        detector_factory=partial(DrSpaamDetector, network, diagnostics),
+        detector_factory=create_detector,
         tracker_factory=partial(StoneSoupTracker, diagnostics=diagnostics),
         clock_ns=clock_ns,
         stale_timeout_ns=stale_timeout_ns,

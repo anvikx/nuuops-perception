@@ -2,7 +2,9 @@
 
 from functools import partial
 
+import numpy as np
 from grpc import aio
+from numpy.typing import NDArray
 
 from nuuops_perception.app.session_factory import create_session
 from nuuops_perception.detection.dr_spaam_network import DrSpaamNetwork
@@ -21,11 +23,17 @@ _SERVER_OPTIONS = (("grpc.so_reuseport", 0),)
 
 
 def _create_session(
-    network: DrSpaamNetwork, stale_timeout_ns: int, miss_tolerance_ns: int
+    network: DrSpaamNetwork,
+    map_points_mm: NDArray[np.float64] | None,
+    stale_timeout_ns: int,
+    miss_tolerance_ns: int,
 ) -> PerceptionSession:
     # The session and the service both use the default monotonic clock.
     return create_session(
-        network, stale_timeout_ns=stale_timeout_ns, miss_tolerance_ns=miss_tolerance_ns
+        network,
+        map_points_mm=map_points_mm,
+        stale_timeout_ns=stale_timeout_ns,
+        miss_tolerance_ns=miss_tolerance_ns,
     )
 
 
@@ -41,12 +49,14 @@ class PerceptionServer:
         binding: ServerBinding,
         authorizer: RobotAuthorizer,
         stop_grace_s: float = STOP_GRACE_S,
+        map_points_mm: NDArray[np.float64] | None = None,
     ) -> None:
         self._binding = binding
         self._stop_grace_s = stop_grace_s
         self._worker = InferenceWorker()
         self._server = aio.server(options=_SERVER_OPTIONS)
-        service = PerceptionService(authorizer, self._worker, partial(_create_session, network))
+        session_factory = partial(_create_session, network, map_points_mm)
+        service = PerceptionService(authorizer, self._worker, session_factory)
         pb_grpc.add_PerceptionServicer_to_server(service, self._server)
 
     async def start(self) -> int:

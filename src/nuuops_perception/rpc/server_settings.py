@@ -22,6 +22,8 @@ CLIENT_ROBOTS_VARIABLE = "NUUOPS_PERCEPTION_CLIENT_ROBOTS"
 PLAINTEXT_ROBOTS_VARIABLE = "NUUOPS_PERCEPTION_PLAINTEXT_ROBOTS"
 # The file of the network weights. The file is not in Git.
 WEIGHTS_VARIABLE = "NUUOPS_PERCEPTION_WEIGHTS"
+# The static map that the wall filter uses. It must be the map that the laser poses refer to.
+MAP_VARIABLE = "NUUOPS_PERCEPTION_MAP"
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 50051
@@ -124,5 +126,22 @@ def read_weights_path(environment: Mapping[str, str]) -> Path:
     path = Path(text)
     if not path.is_file():
         msg = f"{WEIGHTS_VARIABLE} names {path}, which is not a file"
+        raise ValueError(msg)
+    return path
+
+
+def read_map_path(environment: Mapping[str, str]) -> Path | None:
+    """Return the static map file, or None if the operator set no map.
+
+    Raises:
+        ValueError: The variable names something that is not a file.
+    """
+    text = _setting(environment, MAP_VARIABLE)
+    if text is None:
+        return None
+
+    path = Path(text)
+    if not path.is_file():
+        msg = f"{MAP_VARIABLE} names {path}, which is not a file"
         raise ValueError(msg)
     return path

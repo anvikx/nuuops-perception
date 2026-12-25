@@ -10,6 +10,7 @@ from dataclasses import replace
 import pytest
 
 from nuuops_perception.app.session_factory import create_session
+from nuuops_perception.detection.beam_grid import BEAM_STEP_DEG, FIRST_BEAM_DEG
 from nuuops_perception.model.acquisition_zone import AcquisitionZone
 from nuuops_perception.model.laser_pose import LaserPose
 from nuuops_perception.model.scan_frame import ScanFrame
@@ -21,7 +22,9 @@ from synthetic_room import (
     SCAN_PERIOD_NS,
     WALL_MM,
     PlacedNetwork,
+    WallPersonNetwork,
     needs_weights,
+    room_map_mm,
     room_points_mm,
 )
 
@@ -56,6 +59,12 @@ MAX_PROPOSAL_SCANS = 20
 # The miss limit of 500 ms, and at most two scan periods to see that it has passed.
 MAX_LOST_DELAY_NS = 700_000_000
 
+# This beam passes the target and meets the wall at y = 400.
+NEAR_WALL_MM = 2200
+NEAR_WALL_BEAM = round(
+    (math.degrees(math.atan2(400, NEAR_WALL_MM)) - FIRST_BEAM_DEG) / BEAM_STEP_DEG
+)
+
 ACQUISITION_ZONE = AcquisitionZone(center_mm=(PERSON_DISTANCE_MM, 0), radius_mm=400)
 
 
@@ -69,6 +78,7 @@ class ParkedScene:
         network=None,
         wall_mm=WALL_DISTANCE_MM,
         leg_axis=LEGS_ACROSS,
+        map_points_mm=None,
         **limits_ns,
     ):
         self.now_ns = CLOCK_ORIGIN_NS
@@ -76,9 +86,10 @@ class ParkedScene:
         self.points_mm = None
         self.wall_mm = wall_mm
         self.leg_axis = leg_axis
-        self.placed_network = PlacedNetwork()
+        self.placed_network = network if isinstance(network, PlacedNetwork) else PlacedNetwork()
         self.session = create_session(
             network or self.placed_network,
+            map_points_mm=map_points_mm,
             clock_ns=lambda: self.now_ns,
             diagnostics=diagnostics,
             **{"background_duration_ns": 0, "miss_tolerance_ns": 0, **limits_ns},
@@ -253,6 +264,59 @@ def meet_second_person(scene):
     seen = [scene.scan(standing_position_mm()) for _ in range(STABLE_SCANS)]
     # The people stand on both sides of the target, so either one can be the target.
     return [*seen, scene.scan((PERSON_DISTANCE_MM, -300), (PERSON_DISTANCE_MM, 300))]
+
+
+def stand_still(scene):
+    return [scene.scan(standing_position_mm()) for _ in range(STANDING_SCANS)]
+
+
+def acquire_near_wall_person(map_points_mm):
+    """The wall person is outside the acquisition zone and 721 mm from the target."""
+    scene = ParkedScene(
+        network=WallPersonNetwork(NEAR_WALL_BEAM),
+        wall_mm=NEAR_WALL_MM,
+        map_points_mm=map_points_mm,
+    )
+    return run_acquisition(scene, stand_still)
+
+
+def test_wall_person_near_the_target_ends_the_lock_without_a_map():
+    assert acquire_near_wall_person(None)[-1].status is TargetStatus.AMBIGUOUS
+
+
+def test_map_keeps_the_lock_next_to_a_wall_person():
+    seen = acquire_near_wall_person(room_map_mm(NEAR_WALL_MM))
+
+    assert seen[-1].status is TargetStatus.LOCKED
+    assert math.dist(seen[-1].position_mm, standing_position_mm()) <= POSITION_TOLERANCE_MM
+
+
+def test_wall_person_in_the_zone_is_not_proposed_with_a_map():
+    wall_person_mm = (NEAR_WALL_MM, 400)
+    zone = AcquisitionZone(center_mm=wall_person_mm, radius_mm=400)
+
+    def acquire(map_points_mm):
+        network = WallPersonNetwork(NEAR_WALL_BEAM)
+        scene = ParkedScene(network=network, wall_mm=NEAR_WALL_MM, map_points_mm=map_points_mm)
+        scene.session.acquire(STREAM_ID, zone)
+        return [scene.scan().status for _ in range(2 * STABLE_SCANS)][-1]
+
+    assert acquire(None) is TargetStatus.AWAITING_CONFIRMATION
+    assert acquire(room_map_mm(NEAR_WALL_MM)) is TargetStatus.ACQUIRING
+
+
+def test_second_person_in_open_space_is_still_ambiguous_with_a_map():
+    """The filter must not turn off the protection against a change of person."""
+    scene = ParkedScene(map_points_mm=room_map_mm(WALL_DISTANCE_MM))
+
+    assert run_acquisition(scene, meet_second_person)[-1].status is TargetStatus.AMBIGUOUS
+
+
+def test_person_250_mm_from_a_wall_keeps_the_lock_with_a_map():
+    wall_mm = PERSON_DISTANCE_MM + 250
+    scene = ParkedScene(wall_mm=wall_mm, map_points_mm=room_map_mm(wall_mm))
+
+    assert run_acquisition(scene, stand_still)[-1].status is TargetStatus.LOCKED
 
 
 def fall_silent(scene):

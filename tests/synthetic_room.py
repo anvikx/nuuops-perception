@@ -3,6 +3,7 @@
 import math
 import os
 
+import numpy as np
 import pytest
 import torch
 
@@ -84,6 +85,20 @@ class PlacedNetwork:
         return score, offset, memory
 
 
+class WallPersonNetwork(PlacedNetwork):
+    """Reports the placed people, and also the wall point of one beam as a person."""
+
+    def __init__(self, wall_beam):
+        super().__init__()
+        self._wall_beam = wall_beam
+
+    def __call__(self, cutouts, memory):
+        score, offset, new_memory = super().__call__(cutouts, memory)
+        score[self._wall_beam] = 1.0
+        offset[self._wall_beam] = 0.0
+        return score, offset, new_memory
+
+
 def beam_angle_rad(beam, heading_deg=0.0):
     return math.radians(heading_deg + FIRST_BEAM_DEG + BEAM_STEP_DEG * beam)
 
@@ -114,6 +129,15 @@ def room_points_mm(*people_mm, heading_deg=0.0, wall_mm=WALL_MM, leg_axis=LEGS_A
         reach = min([wall, *(leg_range_mm(angle, leg) for leg in legs)])
         points.append((round(reach * math.cos(angle)), round(reach * math.sin(angle))))
     return tuple(points)
+
+
+def room_map_mm(wall_mm, spacing_mm=20):
+    """Return the static map points of the square room, with no people."""
+    along = np.arange(-wall_mm, wall_mm + 1, spacing_mm, dtype=np.float64)
+    walls = [(np.full_like(along, side), along) for side in (-wall_mm, wall_mm)]
+    return np.concatenate(
+        [np.column_stack(pair) for x, y in walls for pair in ((x, y), (y, x))],
+    )
 
 
 def make_frame(points_mm, sequence=0, heading_deg=0.0):

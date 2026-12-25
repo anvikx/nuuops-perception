@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import grpc
+import numpy as np
 import pytest
 from grpc import aio
 from test_mutual_tls import channel_credentials, make_identity
@@ -20,6 +21,7 @@ from nuuops_perception.rpc.server_settings import (
     CERTIFICATE_VARIABLE,
     CLIENT_CA_VARIABLE,
     CLIENT_ROBOTS_VARIABLE,
+    MAP_VARIABLE,
     PLAINTEXT_ROBOTS_VARIABLE,
     PORT_VARIABLE,
     PRIVATE_KEY_VARIABLE,
@@ -29,7 +31,7 @@ from nuuops_perception.rpc.server_settings import (
 )
 from nuuops_perception.wire.v1 import perception_pb2 as pb
 from nuuops_perception.wire.v1 import perception_pb2_grpc as pb_grpc
-from synthetic_room import FixedNetwork, needs_weights
+from synthetic_room import FORWARD_BEAM, FixedNetwork, needs_weights
 
 ROBOT = "nuusku"
 CLIENT_NAME = "nuuops-backend"
@@ -150,6 +152,80 @@ def test_program_does_not_start_without_weights():
     assert_nothing_listens(port)
 
 
+@pytest.mark.parametrize("content", [None, "2D-Map-Ex4\nNumPoints: 2\nDATA\n0 0\n"])
+def test_program_does_not_start_with_a_map_that_it_cannot_use(tmp_path, content):
+    port = free_port()
+    map_path = tmp_path / "room.map"
+    if content is not None:
+        map_path.write_text(content)
+    weights_path = tmp_path / "weights.pth"
+    weights_path.touch()
+    settings = {
+        PORT_VARIABLE: str(port),
+        WEIGHTS_VARIABLE: str(weights_path),
+        MAP_VARIABLE: str(map_path),
+    }
+
+    ended = subprocess.run(  # noqa: S603  # No outside argument.
+        PROGRAM_WITHOUT_WEIGHTS,
+        env=os.environ | settings,
+        capture_output=True,
+        text=True,
+        timeout=EXIT_TIMEOUT_S,
+        check=False,
+    )
+
+    assert ended.returncode != 0
+    assert str(map_path) in ended.stderr
+    assert_nothing_listens(port)
+
+
+@pytest.mark.parametrize(
+    ("map_points_mm", "last_status"),
+    [
+        (None, pb.TARGET_STATUS_AWAITING_CONFIRMATION),
+        (np.array([[1600.0, 0.0]]), pb.TARGET_STATUS_ACQUIRING),
+    ],
+    ids=["no map", "map"],
+)
+def test_server_gives_its_map_to_the_tracking_call(map_points_mm, last_status):
+    port = free_port()
+    network = FixedNetwork({FORWARD_BEAM: 1.0})
+
+    async def scenario():
+        stop = asyncio.Event()
+        binding = ServerBinding(LOOPBACK, port, tls=None)
+        authorizer = RobotAuthorizer({}, frozenset({ROBOT}))
+        serving = asyncio.create_task(
+            serve(network, binding, authorizer, stop, map_points_mm=map_points_mm)
+        )
+        status = await see_one_point(port)
+        stop.set()
+        await asyncio.wait_for(serving, EXIT_TIMEOUT_S)
+        return status
+
+    assert asyncio.run(scenario()) == last_status
+
+
+async def see_one_point(port):
+    """Learn an empty scene, then send scans of one point. Return the last status."""
+    async with aio.insecure_channel(f"{LOOPBACK}:{port}") as channel:
+        await asyncio.wait_for(channel.channel_ready(), READY_TIMEOUT_S)
+        rpc = pb_grpc.PerceptionStub(channel).Track(timeout=CALL_TIMEOUT_S)
+        await rpc.write(acquire_event())
+        await rpc.read()
+        last_sequence = 2 * SCAN_COUNT
+        for sequence in range(last_sequence + 1):
+            event = scan_event(sequence)
+            if sequence >= SCAN_COUNT:
+                event.scan.points.add(x_mm=1600, y_mm=0)
+            await rpc.write(event)
+            reply = await rpc.read()
+        await rpc.write(pb.ClientEvent(request_id=3 + last_sequence, cancel=pb.CancelTracking()))
+        await rpc.read()
+        return reply.observation.status
+
+
 def run_until_stop_signal(program_command, settings):
     """Start the program, use it as a client and stop it. Return the statuses and its output."""
     port = free_port()
@@ -169,13 +245,18 @@ def run_until_stop_signal(program_command, settings):
     return statuses, output
 
 
-def test_program_serves_with_its_thread_count_and_exits_on_a_stop_signal(tmp_path):
+@pytest.mark.parametrize("map_content", ["", "2D-Map-Ex4\nNumPoints: 1\nDATA\n0 0\n"])
+def test_program_serves_with_its_thread_count_and_exits_on_a_stop_signal(tmp_path, map_content):
     weights_path = tmp_path / "weights.pth"
     weights_path.touch()
+    map_path = tmp_path / "room.map"
+    map_path.write_text(map_content)
+    settings = {
+        WEIGHTS_VARIABLE: str(weights_path),
+        MAP_VARIABLE: str(map_path) if map_content else "",
+    }
 
-    statuses, output = run_until_stop_signal(
-        PROGRAM_WITHOUT_WEIGHTS, {WEIGHTS_VARIABLE: str(weights_path)}
-    )
+    statuses, output = run_until_stop_signal(PROGRAM_WITHOUT_WEIGHTS, settings)
 
     assert statuses == TRACK_AND_CANCEL_STATUSES
     assert output.split() == [str(_INFERENCE_THREADS)]

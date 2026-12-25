@@ -14,12 +14,14 @@ from nuuops_perception.rpc.server_settings import (
     DEFAULT_HOST,
     DEFAULT_PORT,
     HOST_VARIABLE,
+    MAP_VARIABLE,
     PLAINTEXT_ROBOTS_VARIABLE,
     PORT_VARIABLE,
     PRIVATE_KEY_VARIABLE,
     WEIGHTS_VARIABLE,
     read_authorizer,
     read_binding,
+    read_map_path,
     read_weights_path,
 )
 from nuuops_perception.rpc.tls_files import TlsFiles
@@ -150,3 +152,22 @@ def test_existing_weights_file_gives_its_path(tmp_path):
     file.write_bytes(b"x")
 
     assert read_weights_path({WEIGHTS_VARIABLE: f" {file} "}) == file
+
+
+@pytest.mark.parametrize("environment", [{}, {MAP_VARIABLE: ""}, {MAP_VARIABLE: "  "}])
+def test_no_map_setting_gives_no_map(environment):
+    assert read_map_path(environment) is None
+
+
+def test_map_setting_that_names_no_file_stops_the_start(tmp_path):
+    """The operator asked for the filter, so the server must not run without it."""
+    for path in (tmp_path / "missing.map", tmp_path):
+        with pytest.raises(ValueError, match=f"{MAP_VARIABLE} names {path}"):
+            read_map_path({MAP_VARIABLE: str(path)})
+
+
+def test_existing_map_file_gives_its_path(tmp_path):
+    file = tmp_path / "room.map"
+    file.touch()
+
+    assert read_map_path({MAP_VARIABLE: f" {file} "}) == file

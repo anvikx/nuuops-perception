@@ -72,6 +72,7 @@ It reads these environment variables. A value that cannot be used stops the star
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `NUUOPS_PERCEPTION_WEIGHTS` | required | Weights file of the network. Its checksum is fixed in the code. |
+| `NUUOPS_PERCEPTION_MAP` | none | Static map of the robot (`2D-Map`). It turns on the wall filter. |
 | `NUUOPS_PERCEPTION_HOST` | `127.0.0.1` | Listen address. |
 | `NUUOPS_PERCEPTION_PORT` | `50051` | Listen port. |
 | `NUUOPS_PERCEPTION_TLS_CERTIFICATE_FILE` | none | Server certificate chain (PEM). |
@@ -92,6 +93,20 @@ that time. A client that does not take a reply for 5 seconds loses its robot, an
 call closes with `DEADLINE_EXCEEDED` when it reads again. A second server on the same port
 does not start. The server is tested
 with synthetic scans only.
+
+### Wall filter
+
+The network can report a wall or a door frame as a person. With `NUUOPS_PERCEPTION_MAP` the
+server drops a person if fewer than 10% of the scan points within 350 mm of it are more than
+200 mm from a map point. The map must be the one that the laser poses refer to. The server
+writes to the log at the start if the filter is on. Without the variable nothing is dropped.
+
+Use the filter only with the simulator. It can also drop a real person near a wall. If that is
+a second person close to the target, the session does not end with `AMBIGUOUS`. In a test with
+simulator scans and a computed two-leg person, the filter kept 82% of the detections at 120 to
+200 mm from a wall, 92% at 200 to 300 mm and all from 300 mm. A pose error of more than about
+100 mm lets false persons through again. Before use on a real robot, test it with recordings
+of real people near walls.
 
 ## Diagnostics
 
