@@ -391,7 +391,15 @@ be seen as a person, until the client sends a new `parked_place_id`.
 
 ### Log
 
-The server writes its log to the standard error output. It has lines for:
+The server writes its log to the standard error output. Each line has the time with its zone, as
+in the NuuOps log, the level, the module and the message:
+
+```text
+2026-12-25T23:26:26.913+02:00 INFO    track_call         robot nuusku: the candidate 1e726de1585b4f4a956fd8eadf4630f7 is at (5550, 652)
+2026-12-25T23:28:58.378+02:00 WARNING inference_worker   a core job still runs after its call ended, so new calls are refused
+```
+
+It has lines for:
 
 * The start: the wall filter, the weights file, the address and if TLS is on.
 * Each call: its start with the zone, each new or dropped candidate, each request to confirm, the

@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -138,7 +139,7 @@ def test_server_serves_the_real_core_until_it_is_told_to_stop(caplog):
 
 def test_program_does_not_start_without_weights():
     port = free_port()
-    environment = os.environ | {PORT_VARIABLE: str(port), WEIGHTS_VARIABLE: ""}
+    environment = os.environ | {PORT_VARIABLE: str(port), WEIGHTS_VARIABLE: "", MAP_VARIABLE: ""}
 
     ended = subprocess.run(  # noqa: S603  # No outside argument.
         PROGRAM,
@@ -151,6 +152,7 @@ def test_program_does_not_start_without_weights():
 
     assert ended.returncode != 0
     assert WEIGHTS_VARIABLE in ended.stderr
+    assert re.match(r"\S+T\S+ INFO    main +the wall filter is off", ended.stderr)
     assert_nothing_listens(port)
 
 

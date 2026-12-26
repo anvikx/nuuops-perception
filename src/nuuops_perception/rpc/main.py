@@ -12,6 +12,7 @@ from numpy.typing import NDArray
 from nuuops_perception.detection.dr_spaam_loader import DrSpaamLoader
 from nuuops_perception.detection.dr_spaam_network import DrSpaamNetwork
 from nuuops_perception.detection.map_file_reader import MapFileReader
+from nuuops_perception.rpc.log_formatter import LogFormatter
 from nuuops_perception.rpc.perception_server import PerceptionServer
 from nuuops_perception.rpc.robot_authorizer import RobotAuthorizer
 from nuuops_perception.rpc.server_binding import ServerBinding
@@ -83,7 +84,9 @@ def main() -> None:
         ValueError: A setting, the map file or the weights file cannot be used. The server
             does not start.
     """
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    log_handler = logging.StreamHandler()
+    log_handler.setFormatter(LogFormatter())
+    logging.basicConfig(level=logging.INFO, handlers=[log_handler])
     binding = read_binding(os.environ)
     authorizer = read_authorizer(os.environ)
     map_points_mm = _read_map_points_mm()
