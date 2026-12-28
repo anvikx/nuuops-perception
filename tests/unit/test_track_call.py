@@ -41,7 +41,7 @@ class Bench:
         self.request_id = 0
         self.call = TrackCall(self.slots, self.make_session, lambda: self.now_ns)
 
-    def make_session(self, stale_timeout_ns, miss_tolerance_ns):
+    def make_session(self, stale_timeout_ns, miss_tolerance_ns, _map_points_mm):
         self.made_with = (stale_timeout_ns, miss_tolerance_ns)
         return self.session
 
@@ -52,7 +52,7 @@ class Bench:
         job = self.call.begin(event, self.now_ns)
         return self.call.finish(job(), self.now_ns)
 
-    def open(self):
+    def open(self, static_map=None):
         acquire = pb.AcquireTarget(
             center=pb.PositionMm(x_mm=1600.0, y_mm=0.0),
             radius_mm=400.0,
@@ -60,6 +60,7 @@ class Bench:
             stream_id=STREAM_ID,
             stale_timeout_ns=STALE_TIMEOUT_NS,
             miss_tolerance_ns=MISS_TOLERANCE_NS,
+            static_map=static_map,
         )
         return self.send(acquire=acquire)
 

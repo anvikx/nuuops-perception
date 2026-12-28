@@ -4,6 +4,8 @@ import logging
 from collections.abc import Callable
 
 import grpc
+import numpy as np
+from numpy.typing import NDArray
 
 from nuuops_perception.model.acquisition_zone import AcquisitionZone
 from nuuops_perception.model.parked_place import ParkedPlace
@@ -18,13 +20,14 @@ from nuuops_perception.rpc.core_answer import CoreAnswer
 from nuuops_perception.rpc.observation_encoder import encode_expiry, encode_observation
 from nuuops_perception.rpc.robot_slots import RobotSlots
 from nuuops_perception.rpc.scan_timing import ScanTiming
-from nuuops_perception.rpc.wire_decoder import decode_place, decode_scan, decode_zone
+from nuuops_perception.rpc.wire_decoder import decode_map_mm, decode_place, decode_scan, decode_zone
 from nuuops_perception.service.perception_session import PerceptionSession
 from nuuops_perception.wire.v1 import perception_pb2 as pb
 
-# Arguments: stale_timeout_ns and miss_tolerance_ns of the AcquireTarget. The session must
-# read the same clock as its TrackCall, or the two freshness deadlines differ.
-SessionFactory = Callable[[int, int], PerceptionSession]
+# Arguments: stale_timeout_ns, miss_tolerance_ns and the static map points in mm of the
+# AcquireTarget. The session must read the same clock as its TrackCall, or the two freshness
+# deadlines differ.
+SessionFactory = Callable[[int, int, NDArray[np.float64] | None], PerceptionSession]
 CoreJob = Callable[[], CoreAnswer]
 
 _LOG = logging.getLogger(__name__)
@@ -196,7 +199,10 @@ class TrackCall:
             raise CallRefusedError(grpc.StatusCode.ALREADY_EXISTS, detail)
         self._slot = (acquire.robot_id, claim)
 
-        session = self._session_factory(acquire.stale_timeout_ns, acquire.miss_tolerance_ns)
+        map_points_mm = decode_map_mm(acquire)
+        session = self._session_factory(
+            acquire.stale_timeout_ns, acquire.miss_tolerance_ns, map_points_mm
+        )
         self._session = session
         self._stream_id = acquire.stream_id
 
@@ -206,6 +212,7 @@ class TrackCall:
         self._kind = CallKind.ATTEMPT if place is None else CallKind.WATCH
         self._deadlines.opened(receipt_ns, acquire.stale_timeout_ns, self._kind)
         self._log_start(zone, place)
+        self._log_wall_filter(map_points_mm)
 
         if place is None:
             return self._timed(lambda: session.acquire(stream_id, zone))
@@ -282,6 +289,12 @@ class TrackCall:
         kind = "an attempt" if place is None else f"a watch at {place.place_id!r}"
         x_mm, y_mm = zone.center_mm
         self._log(f"{kind} starts, within {zone.radius_mm:.0f} mm of ({x_mm:.0f}, {y_mm:.0f})")
+
+    def _log_wall_filter(self, map_points_mm: NDArray[np.float64] | None) -> None:
+        if map_points_mm is None:
+            self._log("the wall filter is off, because the call has no map")
+        else:
+            self._log(f"the wall filter is on, with {len(map_points_mm)} map points")
 
     def _log_candidate(self, observation: TargetObservation) -> None:
         """Log a new or dropped candidate and a confirmation without effect.

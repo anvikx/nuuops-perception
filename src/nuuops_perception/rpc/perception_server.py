@@ -25,10 +25,10 @@ _SERVER_OPTIONS = (("grpc.so_reuseport", 0),)
 
 def _create_session(
     network: DrSpaamNetwork,
-    map_points_mm: NDArray[np.float64] | None,
     backgrounds: BackgroundMemory,
     stale_timeout_ns: int,
     miss_tolerance_ns: int,
+    map_points_mm: NDArray[np.float64] | None,
 ) -> PerceptionSession:
     # The session and the service both use the default monotonic clock.
     return create_session(
@@ -52,7 +52,6 @@ class PerceptionServer:
         binding: ServerBinding,
         authorizer: RobotAuthorizer,
         stop_grace_s: float = STOP_GRACE_S,
-        map_points_mm: NDArray[np.float64] | None = None,
     ) -> None:
         self._binding = binding
         self._stop_grace_s = stop_grace_s
@@ -60,7 +59,7 @@ class PerceptionServer:
         self._server = aio.server(options=_SERVER_OPTIONS)
         # Only core jobs touch the memory, and they all run on the one thread of the worker.
         backgrounds = BackgroundMemory()
-        session_factory = partial(_create_session, network, map_points_mm, backgrounds)
+        session_factory = partial(_create_session, network, backgrounds)
         service = PerceptionService(authorizer, self._worker, session_factory)
         pb_grpc.add_PerceptionServicer_to_server(service, self._server)
 

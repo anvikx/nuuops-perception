@@ -310,14 +310,27 @@ def test_start_of_a_watch_is_logged_with_its_place(session, caplog):
     with caplog.at_level("INFO"):
         WatchBench(session)
 
-    assert logged(caplog) == ["a watch at 'stop-1' starts, within 400 mm of (1600, 0)"]
+    assert logged(caplog) == [
+        "a watch at 'stop-1' starts, within 400 mm of (1600, 0)",
+        "the wall filter is off, because the call has no map",
+    ]
 
 
 def test_start_of_an_attempt_is_logged(session, caplog):
     with caplog.at_level("INFO"):
         Bench(session).open()
 
-    assert logged(caplog) == ["an attempt starts, within 400 mm of (1600, 0)"]
+    assert logged(caplog) == [
+        "an attempt starts, within 400 mm of (1600, 0)",
+        "the wall filter is off, because the call has no map",
+    ]
+
+
+def test_size_of_a_sent_map_is_logged(session, caplog):
+    with caplog.at_level("INFO"):
+        Bench(session).open(static_map=pb.StaticMap(x_mm=[1, 2], y_mm=[3, 4]))
+
+    assert "the wall filter is on, with 2 map points" in logged(caplog)
 
 
 def test_lock_and_end_are_logged(bench, caplog):

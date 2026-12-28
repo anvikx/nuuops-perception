@@ -3,6 +3,7 @@
 The Java client refuses a reply that breaks a field rule, so each rule has a test here.
 """
 
+import numpy as np
 import pytest
 
 from nuuops_perception.model.acquisition_zone import AcquisitionZone
@@ -13,7 +14,7 @@ from nuuops_perception.model.target_observation import TargetObservation
 from nuuops_perception.model.target_status import TargetStatus
 from nuuops_perception.rpc.call_expiry import CallExpiry
 from nuuops_perception.rpc.observation_encoder import encode_expiry, encode_observation
-from nuuops_perception.rpc.wire_decoder import decode_scan, decode_zone
+from nuuops_perception.rpc.wire_decoder import decode_map_mm, decode_scan, decode_zone
 from nuuops_perception.wire.v1 import perception_pb2 as pb
 
 STREAM_ID = 7
@@ -204,3 +205,16 @@ def test_limit_to_open_has_no_observation():
     """A call that did not open closes with a gRPC status, so nothing can encode it."""
     with pytest.raises(ValueError, match="OPEN"):
         encode_expiry(CallExpiry.OPEN)
+
+
+def test_map_keeps_the_pairs_and_the_signs():
+    static_map = pb.StaticMap(x_mm=[-1500, 0, 2**31 - 1], y_mm=[250, 0, -(2**31)])
+
+    points_mm = decode_map_mm(pb.AcquireTarget(static_map=static_map))
+
+    np.testing.assert_array_equal(points_mm, [[-1500, 250], [0, 0], [2**31 - 1, -(2**31)]])
+    assert points_mm.dtype == np.float64
+
+
+def test_acquisition_without_a_map_gives_none():
+    assert decode_map_mm(pb.AcquireTarget()) is None

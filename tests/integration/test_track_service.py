@@ -181,7 +181,7 @@ class Stage:
         self.now_ns = CLOCK_ORIGIN_NS
         self.session = session
         self.clock_ns = clock_ns or (lambda: self.now_ns)
-        self.make_session = make_session or (lambda _stale_ns, _miss_ns: session)
+        self.make_session = make_session or (lambda _stale_ns, _miss_ns, _map_mm: session)
         self.worker = InferenceWorker()
         self.channel = None
         self.stub = None
@@ -264,7 +264,7 @@ class HeldScan:
 
 
 def test_person_is_proposed_confirmed_and_followed_by_the_real_core(session):
-    def real_session(stale_timeout_ns, miss_tolerance_ns):
+    def real_session(stale_timeout_ns, miss_tolerance_ns, _map_points_mm):
         return create_session(
             PlacedNetwork((PERSON_DISTANCE_MM, 0)),
             clock_ns=stage_clock[0],

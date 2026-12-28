@@ -8,6 +8,7 @@ import pytest
 from nuuops_perception.rpc.call_refused_error import CallRefusedError
 from nuuops_perception.rpc.client_event_checker import ClientEventChecker
 from nuuops_perception.rpc.limits import (
+    MAX_MAP_POINTS,
     MAX_MISS_TOLERANCE_NS,
     MAX_SCAN_POINTS,
     MAX_STALE_TIMEOUT_NS,
@@ -227,6 +228,28 @@ def test_scan_point_with_a_missing_coordinate_is_refused(point):
     event = scan(2, points=[pb.ScanPointMm(x_mm=1, y_mm=1), point])
 
     assert refusal(open_checker(), event) is grpc.StatusCode.INVALID_ARGUMENT
+
+
+def acquire_with_map(x_count, y_count):
+    return acquire(static_map=pb.StaticMap(x_mm=[1] * x_count, y_mm=[1] * y_count))
+
+
+@pytest.mark.parametrize("count", [1, MAX_MAP_POINTS])
+def test_map_with_an_allowed_number_of_points_is_accepted(count):
+    ClientEventChecker().check(acquire_with_map(count, count))
+
+
+@pytest.mark.parametrize(("x_count", "y_count"), [(0, 0), (0, 1), (2, 1), (1, 2)])
+def test_map_that_is_empty_or_has_an_incomplete_point_is_refused(x_count, y_count):
+    event = acquire_with_map(x_count, y_count)
+
+    assert refusal(ClientEventChecker(), event) is grpc.StatusCode.INVALID_ARGUMENT
+
+
+def test_map_with_too_many_points_is_refused():
+    event = acquire_with_map(MAX_MAP_POINTS + 1, MAX_MAP_POINTS + 1)
+
+    assert refusal(ClientEventChecker(), event) is grpc.StatusCode.INVALID_ARGUMENT
 
 
 def test_scan_with_the_most_points_is_accepted():

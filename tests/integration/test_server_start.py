@@ -9,7 +9,6 @@ import sys
 from pathlib import Path
 
 import grpc
-import numpy as np
 import pytest
 from grpc import aio
 from test_mutual_tls import channel_credentials, make_identity
@@ -22,7 +21,6 @@ from nuuops_perception.rpc.server_settings import (
     CERTIFICATE_VARIABLE,
     CLIENT_CA_VARIABLE,
     CLIENT_ROBOTS_VARIABLE,
-    MAP_VARIABLE,
     PLAINTEXT_ROBOTS_VARIABLE,
     PORT_VARIABLE,
     PRIVATE_KEY_VARIABLE,
@@ -49,6 +47,7 @@ PROGRAM_WITHOUT_WEIGHTS = [
     str(Path(__file__).parents[1] / "server_without_weights.py"),
 ]
 NO_PEOPLE = FixedNetwork({})
+MAP_AT_THE_PERSON = pb.StaticMap(x_mm=[1600], y_mm=[0])
 # The core learns the background for three seconds and only then uses the network. The gap is
 # shorter than the stale timeout, so the last of these scans is the first one for the network.
 SCAN_COUNT = 3
@@ -72,7 +71,7 @@ def assert_nothing_listens(port):
         probe.bind((LOOPBACK, port))
 
 
-def acquire_event(robot_id=ROBOT):
+def acquire_event(robot_id=ROBOT, static_map=None):
     acquire = pb.AcquireTarget(
         center=pb.PositionMm(x_mm=1600.0, y_mm=0.0),
         radius_mm=400.0,
@@ -80,6 +79,7 @@ def acquire_event(robot_id=ROBOT):
         stream_id=7,
         stale_timeout_ns=2_000_000_000,
         miss_tolerance_ns=0,
+        static_map=static_map,
     )
     return pb.ClientEvent(request_id=1, acquire=acquire)
 
@@ -139,7 +139,7 @@ def test_server_serves_the_real_core_until_it_is_told_to_stop(caplog):
 
 def test_program_does_not_start_without_weights():
     port = free_port()
-    environment = os.environ | {PORT_VARIABLE: str(port), WEIGHTS_VARIABLE: "", MAP_VARIABLE: ""}
+    environment = os.environ | {PORT_VARIABLE: str(port), WEIGHTS_VARIABLE: ""}
 
     ended = subprocess.run(  # noqa: S603  # No outside argument.
         PROGRAM,
@@ -152,47 +152,22 @@ def test_program_does_not_start_without_weights():
 
     assert ended.returncode != 0
     assert WEIGHTS_VARIABLE in ended.stderr
-    assert re.match(r"\S+T\S+ INFO    main +the wall filter is off", ended.stderr)
-    assert_nothing_listens(port)
-
-
-@pytest.mark.parametrize("content", [None, "2D-Map-Ex4\nNumPoints: 2\nDATA\n0 0\n"])
-def test_program_does_not_start_with_a_map_that_it_cannot_use(tmp_path, content):
-    port = free_port()
-    map_path = tmp_path / "room.map"
-    if content is not None:
-        map_path.write_text(content)
-    weights_path = tmp_path / "weights.pth"
-    weights_path.touch()
-    settings = {
-        PORT_VARIABLE: str(port),
-        WEIGHTS_VARIABLE: str(weights_path),
-        MAP_VARIABLE: str(map_path),
-    }
-
-    ended = subprocess.run(  # noqa: S603  # No outside argument.
-        PROGRAM_WITHOUT_WEIGHTS,
-        env=os.environ | settings,
-        capture_output=True,
-        text=True,
-        timeout=EXIT_TIMEOUT_S,
-        check=False,
-    )
-
-    assert ended.returncode != 0
-    assert str(map_path) in ended.stderr
     assert_nothing_listens(port)
 
 
 @pytest.mark.parametrize(
-    ("map_points_mm", "last_status"),
+    ("static_maps", "last_statuses"),
     [
-        (None, pb.TARGET_STATUS_AWAITING_CONFIRMATION),
-        (np.array([[1600.0, 0.0]]), pb.TARGET_STATUS_ACQUIRING),
+        ([None], [pb.TARGET_STATUS_AWAITING_CONFIRMATION]),
+        ([MAP_AT_THE_PERSON], [pb.TARGET_STATUS_ACQUIRING]),
+        (
+            [MAP_AT_THE_PERSON, None],
+            [pb.TARGET_STATUS_ACQUIRING, pb.TARGET_STATUS_AWAITING_CONFIRMATION],
+        ),
     ],
-    ids=["no map", "map"],
+    ids=["no map", "map", "a later call does not keep the map"],
 )
-def test_server_gives_its_map_to_the_tracking_call(map_points_mm, last_status):
+def test_map_of_a_call_filters_only_that_call(static_maps, last_statuses):
     port = free_port()
     network = FixedNetwork({FORWARD_BEAM: 1.0})
 
@@ -200,23 +175,21 @@ def test_server_gives_its_map_to_the_tracking_call(map_points_mm, last_status):
         stop = asyncio.Event()
         binding = ServerBinding(LOOPBACK, port, tls=None)
         authorizer = RobotAuthorizer({}, frozenset({ROBOT}))
-        serving = asyncio.create_task(
-            serve(network, binding, authorizer, stop, map_points_mm=map_points_mm)
-        )
-        status = await see_one_point(port)
+        serving = asyncio.create_task(serve(network, binding, authorizer, stop))
+        statuses = [await see_one_point(port, static_map) for static_map in static_maps]
         stop.set()
         await asyncio.wait_for(serving, EXIT_TIMEOUT_S)
-        return status
+        return statuses
 
-    assert asyncio.run(scenario()) == last_status
+    assert asyncio.run(scenario()) == last_statuses
 
 
-async def see_one_point(port):
+async def see_one_point(port, static_map):
     """Learn an empty scene, then send scans of one point. Return the last status."""
     async with aio.insecure_channel(f"{LOOPBACK}:{port}") as channel:
         await asyncio.wait_for(channel.channel_ready(), READY_TIMEOUT_S)
         rpc = pb_grpc.PerceptionStub(channel).Track(timeout=CALL_TIMEOUT_S)
-        await rpc.write(acquire_event())
+        await rpc.write(acquire_event(static_map=static_map))
         await rpc.read()
         last_sequence = 2 * SCAN_COUNT
         for sequence in range(last_sequence + 1):
@@ -253,22 +226,18 @@ def run_until_stop_signal(program_command, settings):
     return statuses, output, log
 
 
-@pytest.mark.parametrize("map_content", ["", "2D-Map-Ex4\nNumPoints: 1\nDATA\n0 0\n"])
-def test_program_serves_with_its_thread_count_and_exits_on_a_stop_signal(tmp_path, map_content):
+def test_program_serves_with_its_thread_count_and_exits_on_a_stop_signal(tmp_path):
     weights_path = tmp_path / "weights.pth"
     weights_path.touch()
-    map_path = tmp_path / "room.map"
-    map_path.write_text(map_content)
-    settings = {
-        WEIGHTS_VARIABLE: str(weights_path),
-        MAP_VARIABLE: str(map_path) if map_content else "",
-    }
 
-    statuses, output, log = run_until_stop_signal(PROGRAM_WITHOUT_WEIGHTS, settings)
+    statuses, output, log = run_until_stop_signal(
+        PROGRAM_WITHOUT_WEIGHTS, {WEIGHTS_VARIABLE: str(weights_path)}
+    )
 
     assert statuses == TRACK_AND_CANCEL_STATUSES
     assert output.split() == [str(_INFERENCE_THREADS)]
     assert f"the network is loaded from {weights_path}" in log
+    assert re.match(r"\S+T\S+ INFO    main +the network is loaded from ", log)
 
 
 @needs_weights

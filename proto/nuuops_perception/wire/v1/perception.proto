@@ -62,6 +62,10 @@ message AcquireTarget {
   // Present: the call is a watch. It has no limit to lock, and a candidate can
   // be locked only after RequestConfirmation.
   ParkedWatch watch = 7;
+
+  // Present: the server drops the persons that the static map explains. It can
+  // also drop a real person near a wall. Absent: the server drops nobody.
+  StaticMap static_map = 8;
 }
 
 message ParkedWatch {
@@ -69,6 +73,14 @@ message ParkedWatch {
   // keeps the learned background for a later watch only when this id is the
   // same and the laser pose has not changed. A new id starts a new learning.
   optional string parked_place_id = 1;
+}
+
+// Points of the walls and fixed objects, in the map frame of the laser poses.
+// Entry i of the two lists is one point, so both lists have the same length,
+// from 1 to 200000.
+message StaticMap {
+  repeated sint32 x_mm = 1;
+  repeated sint32 y_mm = 2;
 }
 
 message ScanFrame {

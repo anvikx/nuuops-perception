@@ -7,6 +7,7 @@ from google.protobuf.message import Message
 
 from nuuops_perception.rpc.call_refused_error import CallRefusedError
 from nuuops_perception.rpc.limits import (
+    MAX_MAP_POINTS,
     MAX_MISS_TOLERANCE_NS,
     MAX_SCAN_POINTS,
     MAX_STALE_TIMEOUT_NS,
@@ -58,6 +59,14 @@ def _require_text(message: Message, field: str) -> None:
         raise _invalid(detail)
 
 
+def _check_map(static_map: pb.StaticMap) -> None:
+    if len(static_map.x_mm) != len(static_map.y_mm):
+        detail = "StaticMap.x_mm and StaticMap.y_mm differ in length"
+        raise _invalid(detail)
+    # A client that sends a map wants the filter, so an empty map must not turn it off.
+    _require_range("the number of points in StaticMap", len(static_map.x_mm), 1, MAX_MAP_POINTS)
+
+
 def _check_acquire(acquire: pb.AcquireTarget) -> None:
     _require(acquire, "center", "radius_mm", "robot_id", "stale_timeout_ns", "miss_tolerance_ns")
     _require(acquire.center, "x_mm", "y_mm")
@@ -75,6 +84,8 @@ def _check_acquire(acquire: pb.AcquireTarget) -> None:
         raise _invalid(detail)
     if acquire.HasField("watch"):
         _require_text(acquire.watch, "parked_place_id")
+    if acquire.HasField("static_map"):
+        _check_map(acquire.static_map)
 
     _require_range(
         "AcquireTarget.stale_timeout_ns",

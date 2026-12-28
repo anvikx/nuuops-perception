@@ -12,6 +12,10 @@ MAX_MISS_TOLERANCE_NS = 2 * NANOSECONDS_PER_SECOND
 # This is the same bound as the Java laser decoder, so a scan that Java accepts always fits.
 MAX_SCAN_POINTS = 2000
 
+# A point takes 10 bytes at most, so this map stays below 4 MB, the largest message that gRPC
+# accepts by default.
+MAX_MAP_POINTS = 200_000
+
 # This limit counts from the receipt of an event to the answer of the core. Only a watch before
 # the lock has it. It is shorter than the 2 s that the client waits for a reply.
 STUCK_CORE_LIMIT_NS = 1_500 * NANOSECONDS_PER_MILLISECOND

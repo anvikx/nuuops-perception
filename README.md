@@ -284,7 +284,6 @@ It reads these environment variables. A value that cannot be used stops the star
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `NUUOPS_PERCEPTION_WEIGHTS` | required | Weights file of the network. Its checksum is fixed in the code. |
-| `NUUOPS_PERCEPTION_MAP` | none | Static map of the robot (`2D-Map`). It turns on the wall filter. |
 | `NUUOPS_PERCEPTION_HOST` | `127.0.0.1` | Listen address. |
 | `NUUOPS_PERCEPTION_PORT` | `50051` | Listen port. |
 | `NUUOPS_PERCEPTION_TLS_CERTIFICATE_FILE` | none | Server certificate chain (PEM). |
@@ -361,7 +360,8 @@ These time limits end a call:
 The acquisition and confirmation limits do not end a watch, and its call limit counts from the lock.
 
 The client sets `stale_timeout_ns` and `miss_tolerance_ns` (0 to 2 s) in `AcquireTarget`. A scan
-can have 2000 points at most.
+can have 2000 points at most. The optional `static_map` turns on the [wall filter](#wall-filter)
+for that call. It can have 200000 points at most.
 
 ### Parked watch
 
@@ -401,9 +401,9 @@ in the NuuOps log, the level, the module and the message:
 
 It has lines for:
 
-* The start: the wall filter, the weights file, the address and if TLS is on.
-* Each call: its start with the zone, each new or dropped candidate, each request to confirm, the
-  lock, and the end with its reason.
+* The start: the weights file, the address and if TLS is on.
+* Each call: its start with the zone, if the wall filter is on, each new or dropped candidate,
+  each request to confirm, the lock, and the end with its reason.
 * The surroundings of a watch: learned, or known from an earlier watch.
 * The cause of an end: the gap in the scans, or for `LOST` and `AMBIGUOUS` the position and the
   score of the nearest persons. For `LOST` also the time without a match.
@@ -417,13 +417,13 @@ it means that the server did not end the call: the client left, or the call fail
 
 ### Wall filter
 
-The network can report a wall or a door frame as a person. With `NUUOPS_PERCEPTION_MAP` the
-server drops a person if fewer than 10% of the scan points within 350 mm of it are more than
-200 mm from a map point. A point counts only for the nearest person, so a leg near a real
+The network can report a wall or a door frame as a person. If `AcquireTarget` has a
+`static_map`, the server drops a person if fewer than 10% of the scan points within 350 mm of
+it are more than 200 mm from a map point. A point counts only for the nearest person, so a leg near a real
 person does not keep a false person on the wall beside them. The false person can still stay
 if a leg is nearer to it, as in a long step, or if the detector misses the real person in
-that scan. The map must be the one that the laser poses refer to. The server writes to the
-log at the start if the filter is on. Without the variable nothing is dropped.
+that scan. The map must be the one that the laser poses refer to. It is for that call only.
+The server writes to the log of each call if the filter is on. Without a map nothing is dropped.
 
 Use the filter only with the simulator. It can also drop a real person near a wall. If that
 is a second person close to the target, the session does not end with `AMBIGUOUS`. In a test

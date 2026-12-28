@@ -73,7 +73,7 @@ def test_client_that_does_not_read_loses_the_robot(session):
         service = PerceptionService(
             RobotAuthorizer({}, frozenset({ROBOT})),
             worker,
-            lambda _stale_ns, _miss_ns: session,
+            lambda _stale_ns, _miss_ns, _map_mm: session,
             send_limit_s=SEND_LIMIT_S,
         )
         deaf = CallDouble(is_deaf=True)

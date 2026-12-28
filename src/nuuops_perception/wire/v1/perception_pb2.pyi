@@ -204,6 +204,7 @@ class AcquireTarget(_message.Message):
     STALE_TIMEOUT_NS_FIELD_NUMBER: _builtins.int
     MISS_TOLERANCE_NS_FIELD_NUMBER: _builtins.int
     WATCH_FIELD_NUMBER: _builtins.int
+    STATIC_MAP_FIELD_NUMBER: _builtins.int
     radius_mm: _builtins.float
     robot_id: _builtins.str
     stream_id: _builtins.int
@@ -228,6 +229,12 @@ class AcquireTarget(_message.Message):
         be locked only after RequestConfirmation.
         """
 
+    @_builtins.property
+    def static_map(self) -> Global___StaticMap:
+        """Present: the server drops the persons that the static map explains. It can
+        also drop a real person near a wall. Absent: the server drops nobody.
+        """
+
     def __init__(
         self,
         *,
@@ -238,10 +245,11 @@ class AcquireTarget(_message.Message):
         stale_timeout_ns: _builtins.int | None = ...,
         miss_tolerance_ns: _builtins.int | None = ...,
         watch: Global___ParkedWatch | None = ...,
+        static_map: Global___StaticMap | None = ...,
     ) -> None: ...
-    _HasFieldArgType: _TypeAlias = _typing.Literal["_miss_tolerance_ns", b"_miss_tolerance_ns", "_radius_mm", b"_radius_mm", "_robot_id", b"_robot_id", "_stale_timeout_ns", b"_stale_timeout_ns", "_stream_id", b"_stream_id", "center", b"center", "miss_tolerance_ns", b"miss_tolerance_ns", "radius_mm", b"radius_mm", "robot_id", b"robot_id", "stale_timeout_ns", b"stale_timeout_ns", "stream_id", b"stream_id", "watch", b"watch"]  # noqa: Y015
+    _HasFieldArgType: _TypeAlias = _typing.Literal["_miss_tolerance_ns", b"_miss_tolerance_ns", "_radius_mm", b"_radius_mm", "_robot_id", b"_robot_id", "_stale_timeout_ns", b"_stale_timeout_ns", "_stream_id", b"_stream_id", "center", b"center", "miss_tolerance_ns", b"miss_tolerance_ns", "radius_mm", b"radius_mm", "robot_id", b"robot_id", "stale_timeout_ns", b"stale_timeout_ns", "static_map", b"static_map", "stream_id", b"stream_id", "watch", b"watch"]  # noqa: Y015
     def HasField(self, field_name: _HasFieldArgType) -> _builtins.bool: ...
-    _ClearFieldArgType: _TypeAlias = _typing.Literal["_miss_tolerance_ns", b"_miss_tolerance_ns", "_radius_mm", b"_radius_mm", "_robot_id", b"_robot_id", "_stale_timeout_ns", b"_stale_timeout_ns", "_stream_id", b"_stream_id", "center", b"center", "miss_tolerance_ns", b"miss_tolerance_ns", "radius_mm", b"radius_mm", "robot_id", b"robot_id", "stale_timeout_ns", b"stale_timeout_ns", "stream_id", b"stream_id", "watch", b"watch"]  # noqa: Y015
+    _ClearFieldArgType: _TypeAlias = _typing.Literal["_miss_tolerance_ns", b"_miss_tolerance_ns", "_radius_mm", b"_radius_mm", "_robot_id", b"_robot_id", "_stale_timeout_ns", b"_stale_timeout_ns", "_stream_id", b"_stream_id", "center", b"center", "miss_tolerance_ns", b"miss_tolerance_ns", "radius_mm", b"radius_mm", "robot_id", b"robot_id", "stale_timeout_ns", b"stale_timeout_ns", "static_map", b"static_map", "stream_id", b"stream_id", "watch", b"watch"]  # noqa: Y015
     def ClearField(self, field_name: _ClearFieldArgType) -> None: ...
     _WhichOneofReturnType__miss_tolerance_ns: _TypeAlias = _typing.Literal["miss_tolerance_ns"]  # noqa: Y015
     _WhichOneofArgType__miss_tolerance_ns: _TypeAlias = _typing.Literal["_miss_tolerance_ns", b"_miss_tolerance_ns"]  # noqa: Y015
@@ -290,6 +298,35 @@ class ParkedWatch(_message.Message):
     def WhichOneof(self, oneof_group: _WhichOneofArgType__parked_place_id) -> _WhichOneofReturnType__parked_place_id | None: ...
 
 Global___ParkedWatch: _TypeAlias = ParkedWatch  # noqa: Y015
+
+@_typing.final
+class StaticMap(_message.Message):
+    """Points of the walls and fixed objects, in the map frame of the laser poses.
+    Entry i of the two lists is one point, so both lists have the same length,
+    from 1 to 200000.
+    """
+
+    DESCRIPTOR: _descriptor.Descriptor
+
+    X_MM_FIELD_NUMBER: _builtins.int
+    Y_MM_FIELD_NUMBER: _builtins.int
+    @_builtins.property
+    def x_mm(self) -> _containers.RepeatedScalarFieldContainer[_builtins.int]: ...
+    @_builtins.property
+    def y_mm(self) -> _containers.RepeatedScalarFieldContainer[_builtins.int]: ...
+    def __init__(
+        self,
+        *,
+        x_mm: _abc.Iterable[_builtins.int] | None = ...,
+        y_mm: _abc.Iterable[_builtins.int] | None = ...,
+    ) -> None: ...
+    _HasFieldArgType: _TypeAlias = _Never  # noqa: Y015
+    def HasField(self, field_name: _HasFieldArgType) -> _builtins.bool: ...
+    _ClearFieldArgType: _TypeAlias = _typing.Literal["x_mm", b"x_mm", "y_mm", b"y_mm"]  # noqa: Y015
+    def ClearField(self, field_name: _ClearFieldArgType) -> None: ...
+    def WhichOneof(self, oneof_group: _Never) -> None: ...
+
+Global___StaticMap: _TypeAlias = StaticMap  # noqa: Y015
 
 @_typing.final
 class ScanFrame(_message.Message):

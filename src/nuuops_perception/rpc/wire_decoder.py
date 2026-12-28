@@ -1,5 +1,8 @@
 """Client messages as values of the core. ClientEventChecker accepted the message first."""
 
+import numpy as np
+from numpy.typing import NDArray
+
 from nuuops_perception.model.acquisition_zone import AcquisitionZone
 from nuuops_perception.model.laser_pose import LaserPose
 from nuuops_perception.model.parked_place import ParkedPlace
@@ -19,6 +22,14 @@ def decode_place(acquire: pb.AcquireTarget) -> ParkedPlace | None:
     if not acquire.HasField("watch"):
         return None
     return ParkedPlace(acquire.robot_id, acquire.watch.parked_place_id)
+
+
+def decode_map_mm(acquire: pb.AcquireTarget) -> NDArray[np.float64] | None:
+    """Return the static map as rows of x and y, or None when the client sent no map."""
+    if not acquire.HasField("static_map"):
+        return None
+    static_map = acquire.static_map
+    return np.array((static_map.x_mm, static_map.y_mm), dtype=np.float64).T
 
 
 def decode_scan(scan: pb.ScanFrame, stream_id: int) -> ScanFrame:
