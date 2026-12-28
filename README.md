@@ -283,18 +283,23 @@ It reads these environment variables. A value that cannot be used stops the star
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `NUUOPS_PERCEPTION_WEIGHTS` | required | Weights file of the network. Its checksum is fixed in the code. |
+| `NUUOPS_PERCEPTION_WEIGHTS` | `captures/weights/ckpt_jrdb_ann_ft_dr_spaam_e20.pth` in the repository folder | Weights file of the network. Its checksum is fixed in the code. |
 | `NUUOPS_PERCEPTION_HOST` | `127.0.0.1` | Listen address. |
 | `NUUOPS_PERCEPTION_PORT` | `50051` | Listen port. |
 | `NUUOPS_PERCEPTION_TLS_CERTIFICATE_FILE` | none | Server certificate chain (PEM). |
 | `NUUOPS_PERCEPTION_TLS_PRIVATE_KEY_FILE` | none | Private key of the server (PEM). |
 | `NUUOPS_PERCEPTION_TLS_CLIENT_CA_FILE` | none | CA that signs the client certificates (PEM). |
-| `NUUOPS_PERCEPTION_CLIENT_ROBOTS` | none | Robots of each client: `client=robot,robot;client=robot`. |
-| `NUUOPS_PERCEPTION_PLAINTEXT_ROBOTS` | none | Robots of a client with no TLS: `robot,robot`. |
+| `NUUOPS_PERCEPTION_CLIENT_ROBOTS` | none | Robots of each TLS client: `client=robot,robot;client=robot`. |
 
 Set the three TLS files or none of them. With them the server uses mutual TLS, and a client is
-the common name of its certificate. With none the server accepts only a loopback address.
-With no robot setting, each call is refused.
+the common name of its certificate. A client gets only the robots of its entry in
+`NUUOPS_PERCEPTION_CLIENT_ROBOTS`, so with no entry each call is refused.
+
+With no TLS files the server listens only on a loopback address and accepts each robot name.
+Each process on the same computer can then use each robot.
+
+The weights file is not in Git and not in the wheel. If it is absent, the server does not start,
+and the error names the path. A Git worktree does not have the file, so set the variable there.
 
 One robot has one call at a time, and all calls share one inference thread. The server is
 meant for one robot at a time, because one scan can take most of a scan period. The client
@@ -380,9 +385,10 @@ no limit to lock. Without `watch`, a call must lock in 30 seconds as before.
 * Before the lock, the watch ends with `STALE` if the server waits `stale_timeout_ns` for a new
   scan, or if the core has no answer after 1.5 seconds. From the lock on, the age of the scan
   counts as in each call.
-* The server keeps the last learned surroundings of each robot in memory. The next watch uses
-  them if `parked_place_id` is the same and the laser moved at most 50 mm and turned at most
-  0.5 degrees. Otherwise it learns again. A restart of the server clears them.
+* The server keeps the last learned surroundings of each robot in memory, for 16 robots at
+  most. The next watch uses them if `parked_place_id` is the same and the laser moved at most
+  50 mm and turned at most 0.5 degrees. Otherwise it learns again. A restart of the server
+  clears them.
 * A larger move before the lock drops the candidate, and the watch learns again.
 
 The two movement limits are estimates and are not measured on the LD-90. The server does not see

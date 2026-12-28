@@ -21,7 +21,6 @@ from nuuops_perception.rpc.server_settings import (
     CERTIFICATE_VARIABLE,
     CLIENT_CA_VARIABLE,
     CLIENT_ROBOTS_VARIABLE,
-    PLAINTEXT_ROBOTS_VARIABLE,
     PORT_VARIABLE,
     PRIVATE_KEY_VARIABLE,
     WEIGHTS_VARIABLE,
@@ -121,7 +120,7 @@ def test_server_serves_the_real_core_until_it_is_told_to_stop(caplog):
     async def scenario():
         stop = asyncio.Event()
         binding = ServerBinding(LOOPBACK, port, tls=None)
-        authorizer = RobotAuthorizer({}, frozenset({ROBOT}))
+        authorizer = RobotAuthorizer({})
         serving = asyncio.create_task(serve(NO_PEOPLE, binding, authorizer, stop))
 
         statuses = await track_and_cancel(port)
@@ -137,9 +136,10 @@ def test_server_serves_the_real_core_until_it_is_told_to_stop(caplog):
         probe.bind((LOOPBACK, port))
 
 
-def test_program_does_not_start_without_weights():
+def test_program_does_not_start_without_weights(tmp_path):
     port = free_port()
-    environment = os.environ | {PORT_VARIABLE: str(port), WEIGHTS_VARIABLE: ""}
+    weights_path = tmp_path / "absent.pth"
+    environment = os.environ | {PORT_VARIABLE: str(port), WEIGHTS_VARIABLE: str(weights_path)}
 
     ended = subprocess.run(  # noqa: S603  # No outside argument.
         PROGRAM,
@@ -151,6 +151,7 @@ def test_program_does_not_start_without_weights():
     )
 
     assert ended.returncode != 0
+    assert str(weights_path) in ended.stderr
     assert WEIGHTS_VARIABLE in ended.stderr
     assert_nothing_listens(port)
 
@@ -174,7 +175,7 @@ def test_map_of_a_call_filters_only_that_call(static_maps, last_statuses):
     async def scenario():
         stop = asyncio.Event()
         binding = ServerBinding(LOOPBACK, port, tls=None)
-        authorizer = RobotAuthorizer({}, frozenset({ROBOT}))
+        authorizer = RobotAuthorizer({})
         serving = asyncio.create_task(serve(network, binding, authorizer, stop))
         statuses = [await see_one_point(port, static_map) for static_map in static_maps]
         stop.set()
@@ -206,7 +207,7 @@ async def see_one_point(port, static_map):
 def run_until_stop_signal(program_command, settings):
     """Use the program as a client and stop it. Return the statuses, its output and its log."""
     port = free_port()
-    environment = os.environ | {PORT_VARIABLE: str(port), PLAINTEXT_ROBOTS_VARIABLE: ROBOT}
+    environment = os.environ | {PORT_VARIABLE: str(port)}
     program = subprocess.Popen(  # noqa: S603  # No outside argument.
         program_command,
         env=environment | settings,
@@ -253,7 +254,7 @@ def test_stop_ends_an_open_call_and_frees_the_port():
 
     async def scenario():
         binding = ServerBinding(LOOPBACK, port, tls=None)
-        authorizer = RobotAuthorizer({}, frozenset({ROBOT}))
+        authorizer = RobotAuthorizer({})
         server = PerceptionServer(NO_PEOPLE, binding, authorizer, SHORT_STOP_GRACE_S)
         await server.start()
         async with aio.insecure_channel(f"{LOOPBACK}:{port}") as channel:
@@ -272,10 +273,10 @@ def test_second_server_on_the_same_port_does_not_start():
     """Two servers on one port would each give the same robot a call."""
 
     async def scenario():
-        nobody = RobotAuthorizer({}, frozenset())
-        first = PerceptionServer(NO_PEOPLE, ServerBinding(LOOPBACK, 0, tls=None), nobody)
+        authorizer = RobotAuthorizer({})
+        first = PerceptionServer(NO_PEOPLE, ServerBinding(LOOPBACK, 0, tls=None), authorizer)
         port = await first.start()
-        second = PerceptionServer(NO_PEOPLE, ServerBinding(LOOPBACK, port, tls=None), nobody)
+        second = PerceptionServer(NO_PEOPLE, ServerBinding(LOOPBACK, port, tls=None), authorizer)
         try:
             with pytest.raises(RuntimeError):
                 await second.start()
@@ -289,7 +290,7 @@ def test_second_server_on_the_same_port_does_not_start():
 def test_port_in_use_stops_the_start():
     async def scenario(port):
         server = PerceptionServer(
-            NO_PEOPLE, ServerBinding(LOOPBACK, port, tls=None), RobotAuthorizer({}, frozenset())
+            NO_PEOPLE, ServerBinding(LOOPBACK, port, tls=None), RobotAuthorizer({})
         )
         await server.start()
 

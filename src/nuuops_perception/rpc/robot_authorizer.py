@@ -14,11 +14,12 @@ INSECURE_TRANSPORT = b"insecure"
 
 
 class RobotAuthorizer:
-    """Allows a robot only for a peer that the configuration names.
+    """Allows a robot for a peer with no TLS, or for a TLS peer that the configuration names.
 
     A TLS peer is identified by the common name of its verified client certificate.
-    A peer with no TLS exists only on a loopback binding, and it gets only the robots
-    of the plaintext list. An empty configuration allows nobody.
+    An empty configuration allows no TLS peer. A peer with no TLS has no identity and
+    gets each robot. It exists only on a loopback binding (see ServerBinding), so each
+    process on this computer can use each robot there.
 
     The common name is a safe identity only when each certificate that the client CA
     file trusts comes from a CA that gives a client only its own name (see TlsFiles).
@@ -30,11 +31,7 @@ class RobotAuthorizer:
             with no common name, so that name must not select robots.
     """
 
-    def __init__(
-        self,
-        robots_by_client: Mapping[str, frozenset[str]],
-        plaintext_robots: frozenset[str],
-    ) -> None:
+    def __init__(self, robots_by_client: Mapping[str, frozenset[str]]) -> None:
         if "" in robots_by_client:
             msg = "a client name must not be empty"
             raise ValueError(msg)
@@ -44,7 +41,6 @@ class RobotAuthorizer:
         self._robots_by_client = {
             client.encode(): robots for client, robots in robots_by_client.items()
         }
-        self._plaintext_robots = plaintext_robots
 
     def authorize(self, auth_context: Mapping[str, Iterable[bytes]], robot_id: str) -> None:
         """Accept the peer for the robot or refuse the call.
@@ -54,19 +50,19 @@ class RobotAuthorizer:
                 peer has no single certificate name, PERMISSION_DENIED when the peer is
                 not allowed for this robot.
         """
-        if robot_id not in self._allowed_robots(auth_context):
-            detail = "the caller is not allowed for this robot"
-            raise CallRefusedError(grpc.StatusCode.PERMISSION_DENIED, detail)
-
-    def _allowed_robots(self, auth_context: Mapping[str, Iterable[bytes]]) -> frozenset[str]:
         transport = list(auth_context.get(TRANSPORT_KEY, ()))
         if transport == [INSECURE_TRANSPORT]:
-            return self._plaintext_robots
+            return
 
         if transport != [TLS_TRANSPORT]:
             detail = "the transport security of the caller is not known"
             raise CallRefusedError(grpc.StatusCode.UNAUTHENTICATED, detail)
 
+        if robot_id not in self._robots_of_tls_peer(auth_context):
+            detail = "the caller is not allowed for this robot"
+            raise CallRefusedError(grpc.StatusCode.PERMISSION_DENIED, detail)
+
+    def _robots_of_tls_peer(self, auth_context: Mapping[str, Iterable[bytes]]) -> frozenset[str]:
         names = list(auth_context.get(COMMON_NAME_KEY, ()))
         has_one_name = len(names) == 1 and names[0] != b""
         if not has_one_name:

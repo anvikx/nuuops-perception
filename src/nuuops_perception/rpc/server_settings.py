@@ -1,7 +1,7 @@
 """Server settings that the operator gives in the environment.
 
-A value that cannot be used stops the start. A default would hide a typing error, and
-for the robot lists it could allow a robot that the operator did not name.
+A value that cannot be used stops the start. The server does not use a default in its
+place, because that would hide a typing error.
 """
 
 from collections.abc import Mapping
@@ -18,13 +18,15 @@ PRIVATE_KEY_VARIABLE = "NUUOPS_PERCEPTION_TLS_PRIVATE_KEY_FILE"
 CLIENT_CA_VARIABLE = "NUUOPS_PERCEPTION_TLS_CLIENT_CA_FILE"
 # Example: "nuuops-backend=nuusku,second-robot;test-bench=bench-robot".
 CLIENT_ROBOTS_VARIABLE = "NUUOPS_PERCEPTION_CLIENT_ROBOTS"
-# Example: "nuusku". These robots are for a client with no TLS on a loopback address.
-PLAINTEXT_ROBOTS_VARIABLE = "NUUOPS_PERCEPTION_PLAINTEXT_ROBOTS"
-# The file of the network weights. The file is not in Git.
+# The file of the network weights, when it is not at DEFAULT_WEIGHTS_PATH.
 WEIGHTS_VARIABLE = "NUUOPS_PERCEPTION_WEIGHTS"
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 50051
+# In the repository folder. The file is not in Git and not in the wheel, so it can be absent.
+DEFAULT_WEIGHTS_PATH = (
+    Path(__file__).parents[3] / "captures" / "weights" / "ckpt_jrdb_ann_ft_dr_spaam_e20.pth"
+)
 
 _TLS_VARIABLES = (CERTIFICATE_VARIABLE, PRIVATE_KEY_VARIABLE, CLIENT_CA_VARIABLE)
 _CLIENT_SEPARATOR = ";"
@@ -89,7 +91,7 @@ def read_binding(environment: Mapping[str, str]) -> ServerBinding:
 
 
 def read_authorizer(environment: Mapping[str, str]) -> RobotAuthorizer:
-    """Return the robots of each client. With no setting, no client gets a robot.
+    """Return the robots of each TLS client. With no setting, no TLS client gets a robot.
 
     Raises:
         ValueError: An entry has no client name or no robot, or a client has two entries.
@@ -106,23 +108,18 @@ def read_authorizer(environment: Mapping[str, str]) -> RobotAuthorizer:
             raise ValueError(msg)
         robots_by_client[client] = robots
 
-    plaintext_robots = _parse_robots(_setting(environment, PLAINTEXT_ROBOTS_VARIABLE) or "")
-    return RobotAuthorizer(robots_by_client, plaintext_robots)
+    return RobotAuthorizer(robots_by_client)
 
 
 def read_weights_path(environment: Mapping[str, str]) -> Path:
     """Return the file of the network weights. The server has no detector without it.
 
     Raises:
-        ValueError: The variable is not set, or the file does not exist.
+        ValueError: The file that the variable names, or the default file, does not exist.
     """
     text = _setting(environment, WEIGHTS_VARIABLE)
-    if text is None:
-        msg = f"{WEIGHTS_VARIABLE} must name the weights file"
-        raise ValueError(msg)
-
-    path = Path(text)
+    path = DEFAULT_WEIGHTS_PATH if text is None else Path(text)
     if not path.is_file():
-        msg = f"{WEIGHTS_VARIABLE} names {path}, which is not a file"
+        msg = f"no weights file at {path}: put it there or name it in {WEIGHTS_VARIABLE}"
         raise ValueError(msg)
     return path

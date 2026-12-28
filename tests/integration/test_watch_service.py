@@ -76,7 +76,7 @@ def play(scenario):
         server = PerceptionServer(
             network,
             ServerBinding("127.0.0.1", 0, tls=None),
-            RobotAuthorizer({}, frozenset({ROBOT})),
+            RobotAuthorizer({}),
             stop_grace_s=STOP_GRACE_S,
         )
         port = await server.start()

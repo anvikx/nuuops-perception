@@ -28,6 +28,7 @@ from nuuops_perception.app.session_factory import create_session
 from nuuops_perception.model.search_state import SearchState
 from nuuops_perception.model.target_observation import TargetObservation
 from nuuops_perception.model.target_status import TargetStatus
+from nuuops_perception.rpc.call_refused_error import CallRefusedError
 from nuuops_perception.rpc.inference_worker import InferenceWorker
 from nuuops_perception.rpc.limits import MIN_STALE_TIMEOUT_NS, OPEN_LIMIT_NS, STUCK_CORE_LIMIT_NS
 from nuuops_perception.rpc.perception_service import PerceptionService
@@ -177,11 +178,12 @@ class Client:
 class Stage:
     """The server side of a test: the hand clock, the core double and the worker."""
 
-    def __init__(self, session, clock_ns=None, make_session=None):
+    def __init__(self, session, clock_ns=None, make_session=None, authorizer=None):
         self.now_ns = CLOCK_ORIGIN_NS
         self.session = session
         self.clock_ns = clock_ns or (lambda: self.now_ns)
         self.make_session = make_session or (lambda _stale_ns, _miss_ns, _map_mm: session)
+        self.authorizer = authorizer or RobotAuthorizer({})
         self.worker = InferenceWorker()
         self.channel = None
         self.stub = None
@@ -223,8 +225,7 @@ class Stage:
         await asyncio.wrap_future(self.worker.start(lambda: None))
 
     async def play(self, scenario):
-        authorizer = RobotAuthorizer({}, frozenset({ROBOT}))
-        service = PerceptionService(authorizer, self.worker, self.make_session, self.clock_ns)
+        service = PerceptionService(self.authorizer, self.worker, self.make_session, self.clock_ns)
         server = aio.server()
         pb_grpc.add_PerceptionServicer_to_server(service, server)
         port = ServerBinding("127.0.0.1", 0, tls=None).bind(server)
@@ -601,12 +602,20 @@ def test_scan_before_the_acquisition_is_refused(session):
     play(scenario, session)
 
 
+class RefusingAuthorizer:
+    """Refuses each robot. The real one refuses only a TLS client, and the stage has no TLS."""
+
+    def authorize(self, _auth_context, _robot_id):
+        detail = "the caller is not allowed for this robot"
+        raise CallRefusedError(grpc.StatusCode.PERMISSION_DENIED, detail)
+
+
 def test_robot_that_the_configuration_does_not_allow_is_refused(session, caplog):
     async def scenario(stage):
-        assert await stage.open_code(robot_id="other") is grpc.StatusCode.PERMISSION_DENIED
+        assert await stage.open_code() is grpc.StatusCode.PERMISSION_DENIED
         assert stage.session.acquired == []
 
-    play(scenario, session)
+    play(scenario, session, authorizer=RefusingAuthorizer())
 
     # The client gets the refusal, but the operator of the server sees only the log.
     assert "refused with PERMISSION_DENIED: the caller is not allowed for this robot" in caplog.text

@@ -94,7 +94,7 @@ def tls_server(identities):
     binding = ServerBinding(
         "127.0.0.1", 0, TlsFiles(server_certificate, server_key, client_certificate)
     )
-    authorizer = RobotAuthorizer({CLIENT_NAME: frozenset({ROBOT})}, frozenset())
+    authorizer = RobotAuthorizer({CLIENT_NAME: frozenset({ROBOT})})
     server, port = start_probe_server(authorizer, binding)
     yield port
     server.stop(grace=None).wait(SERVER_STOP_S)
@@ -103,7 +103,7 @@ def tls_server(identities):
 @pytest.fixture(scope="module")
 def plaintext_server():
     binding = ServerBinding("127.0.0.1", 0, tls=None)
-    authorizer = RobotAuthorizer({CLIENT_NAME: frozenset({"tls-only"})}, frozenset({ROBOT}))
+    authorizer = RobotAuthorizer({CLIENT_NAME: frozenset({"tls-only"})})
     server, port = start_probe_server(authorizer, binding)
     yield port
     server.stop(grace=None).wait(SERVER_STOP_S)
@@ -154,21 +154,13 @@ def test_client_with_no_tls_cannot_connect(tls_server):
 
 
 @pytest.mark.parametrize(
-    ("robot_id", "code"),
-    [(ROBOT, None), ("tls-only", grpc.StatusCode.PERMISSION_DENIED)],
-    ids=["plaintext robot", "robot of a TLS client"],
+    "robot_id", [ROBOT, "tls-only"], ids=["not configured", "robot of a TLS client"]
 )
-def test_peer_with_no_tls_gets_only_the_plaintext_robots(plaintext_server, robot_id, code):
+def test_peer_with_no_tls_gets_each_robot(plaintext_server, robot_id):
     with grpc.insecure_channel(f"127.0.0.1:{plaintext_server}") as channel:
         call = channel.unary_unary(PROBE_METHOD)
-        if code is None:
-            assert call(robot_id.encode(), timeout=CALL_TIMEOUT_S) == b"allowed"
-            return
 
-        with pytest.raises(grpc.RpcError) as raised:
-            call(robot_id.encode(), timeout=CALL_TIMEOUT_S)
-
-    assert raised.value.code() is code
+        assert call(robot_id.encode(), timeout=CALL_TIMEOUT_S) == b"allowed"
 
 
 async def ask_async_server(authorizer, binding, open_channel):
@@ -197,7 +189,7 @@ async def ask_async_server(authorizer, binding, open_channel):
 
 def test_asyncio_server_knows_a_peer_with_no_tls():
     binding = ServerBinding("127.0.0.1", 0, tls=None)
-    authorizer = RobotAuthorizer({}, frozenset({ROBOT}))
+    authorizer = RobotAuthorizer({})
 
     def open_channel(port):
         return aio.insecure_channel(f"127.0.0.1:{port}")
@@ -211,7 +203,7 @@ def test_asyncio_server_knows_a_trusted_client(identities):
     binding = ServerBinding(
         "127.0.0.1", 0, TlsFiles(server_certificate, server_key, client_certificate)
     )
-    authorizer = RobotAuthorizer({CLIENT_NAME: frozenset({ROBOT})}, frozenset())
+    authorizer = RobotAuthorizer({CLIENT_NAME: frozenset({ROBOT})})
     credentials = channel_credentials(server_certificate, identities[CLIENT_NAME])
 
     def open_channel(port):

@@ -1,9 +1,10 @@
-"""A setting that cannot be used must stop the start, and no setting must allow nobody."""
+"""A setting that cannot be used must stop the start, and no setting must allow no TLS client."""
 
 from pathlib import Path
 
 import pytest
 
+from nuuops_perception.rpc import server_settings
 from nuuops_perception.rpc.call_refused_error import CallRefusedError
 from nuuops_perception.rpc.robot_authorizer import COMMON_NAME_KEY, TRANSPORT_KEY
 from nuuops_perception.rpc.server_binding import ServerBinding
@@ -13,8 +14,8 @@ from nuuops_perception.rpc.server_settings import (
     CLIENT_ROBOTS_VARIABLE,
     DEFAULT_HOST,
     DEFAULT_PORT,
+    DEFAULT_WEIGHTS_PATH,
     HOST_VARIABLE,
-    PLAINTEXT_ROBOTS_VARIABLE,
     PORT_VARIABLE,
     PRIVATE_KEY_VARIABLE,
     WEIGHTS_VARIABLE,
@@ -85,18 +86,15 @@ def test_port_that_is_not_a_port_number_is_refused(port):
         read_binding({PORT_VARIABLE: port})
 
 
-def test_no_setting_allows_no_robot():
+def test_no_setting_allows_only_a_peer_with_no_tls():
     authorizer = read_authorizer({})
 
-    assert not is_allowed(authorizer, PLAINTEXT_PEER, "nuusku")
+    assert is_allowed(authorizer, PLAINTEXT_PEER, "nuusku")
     assert not is_allowed(authorizer, tls_peer("nuuops-backend"), "nuusku")
 
 
 def test_each_client_gets_only_the_robots_of_its_entry():
-    environment = {
-        CLIENT_ROBOTS_VARIABLE: " nuuops-backend = nuusku, second ; bench=bench-robot;",
-        PLAINTEXT_ROBOTS_VARIABLE: "local-robot",
-    }
+    environment = {CLIENT_ROBOTS_VARIABLE: " nuuops-backend = nuusku, second ; bench=bench-robot;"}
 
     authorizer = read_authorizer(environment)
 
@@ -104,9 +102,7 @@ def test_each_client_gets_only_the_robots_of_its_entry():
     assert is_allowed(authorizer, tls_peer("nuuops-backend"), "second")
     assert is_allowed(authorizer, tls_peer("bench"), "bench-robot")
     assert not is_allowed(authorizer, tls_peer("bench"), "nuusku")
-    assert not is_allowed(authorizer, tls_peer("nuuops-backend"), "local-robot")
-    assert is_allowed(authorizer, PLAINTEXT_PEER, "local-robot")
-    assert not is_allowed(authorizer, PLAINTEXT_PEER, "nuusku")
+    assert not is_allowed(authorizer, tls_peer("nuuops-backend"), "bench-robot")
 
 
 @pytest.mark.parametrize("entry", ["nuuops-backend", "=nuusku", "nuuops-backend=", "a=b;c"])
@@ -127,13 +123,41 @@ def test_client_with_two_entries_is_refused():
         read_authorizer({CLIENT_ROBOTS_VARIABLE: "bench=a;bench=b"})
 
 
-@pytest.mark.parametrize("environment", [{}, {WEIGHTS_VARIABLE: ""}, {WEIGHTS_VARIABLE: "  "}])
-def test_missing_weights_setting_names_the_variable(environment):
-    with pytest.raises(ValueError, match=WEIGHTS_VARIABLE):
+NO_WEIGHTS_SETTING = [{}, {WEIGHTS_VARIABLE: ""}, {WEIGHTS_VARIABLE: "  "}]
+
+
+def test_default_weights_file_is_in_the_repository_folder():
+    repository = Path(__file__).parents[2]
+    file_name = "ckpt_jrdb_ann_ft_dr_spaam_e20.pth"
+
+    assert repository / "captures" / "weights" / file_name == DEFAULT_WEIGHTS_PATH
+
+
+@pytest.mark.parametrize("environment", NO_WEIGHTS_SETTING)
+def test_no_weights_setting_gives_the_default_file(environment, tmp_path, monkeypatch):
+    file = tmp_path / "default.pth"
+    file.write_bytes(b"x")
+    monkeypatch.setattr(server_settings, "DEFAULT_WEIGHTS_PATH", file)
+
+    assert read_weights_path(environment) == file
+
+
+@pytest.mark.parametrize("environment", NO_WEIGHTS_SETTING)
+def test_missing_default_weights_file_names_the_file_and_the_variable(
+    environment, tmp_path, monkeypatch
+):
+    file = tmp_path / "default.pth"
+    monkeypatch.setattr(server_settings, "DEFAULT_WEIGHTS_PATH", file)
+
+    with pytest.raises(ValueError, match=rf"default\.pth.*{WEIGHTS_VARIABLE}"):
         read_weights_path(environment)
 
 
-def test_missing_weights_file_names_the_file(tmp_path):
+def test_missing_weights_file_names_the_file(tmp_path, monkeypatch):
+    """The server must not use the default file when the operator named another one."""
+    default_file = tmp_path / "default.pth"
+    default_file.write_bytes(b"x")
+    monkeypatch.setattr(server_settings, "DEFAULT_WEIGHTS_PATH", default_file)
     file = tmp_path / "absent.pth"
 
     with pytest.raises(ValueError, match=r"absent\.pth"):

@@ -71,7 +71,7 @@ def test_client_that_does_not_read_loses_the_robot(session):
     async def scenario():
         worker = InferenceWorker()
         service = PerceptionService(
-            RobotAuthorizer({}, frozenset({ROBOT})),
+            RobotAuthorizer({}),
             worker,
             lambda _stale_ns, _miss_ns, _map_mm: session,
             send_limit_s=SEND_LIMIT_S,

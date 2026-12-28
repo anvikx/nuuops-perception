@@ -5,7 +5,7 @@ import pytest
 from nuuops_perception.model.laser_pose import LaserPose
 from nuuops_perception.model.parked_place import ParkedPlace
 from nuuops_perception.model.scan_frame import ScanFrame
-from nuuops_perception.service.background_memory import BackgroundMemory
+from nuuops_perception.service.background_memory import MAX_ROBOTS, BackgroundMemory
 from nuuops_perception.service.place_background import PlaceBackground
 
 DURATION_NS = 300_000_000
@@ -84,6 +84,20 @@ def test_memory_holds_one_background_for_each_robot():
 
     assert memory.recall(PLACE, POSE) is None
     assert memory.recall(next_place, POSE) is not None
+
+
+def test_full_memory_drops_the_robot_that_was_kept_least_recently():
+    """A client with no TLS selects the robot names, so they must not fill the memory."""
+    places = [ParkedPlace(f"robot-{number}", "stop-1") for number in range(MAX_ROBOTS + 1)]
+    memory = BackgroundMemory()
+    for place in places[:MAX_ROBOTS]:
+        memory.keep(learned(place))
+
+    memory.keep(learned(places[0]))
+    memory.keep(learned(places[MAX_ROBOTS]))
+
+    recalled = [memory.recall(place, POSE) is not None for place in places]
+    assert recalled == [True, False] + [True] * (MAX_ROBOTS - 1)
 
 
 @pytest.mark.parametrize("fields", [("", "stop-1"), ("nuusku", "")])
