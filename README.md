@@ -431,6 +431,14 @@ if a leg is nearer to it, as in a long step, or if the detector misses the real 
 that scan. The map must be the one that the laser poses refer to. It is for that call only.
 The server writes to the log of each call if the filter is on. Without a map nothing is dropped.
 
+The filter also joins two detections of one person, because the second one would end the target
+with `AMBIGUOUS`. Two detections become one person between the legs if each has only one leg of
+its own, at most 200 mm wide, and both legs together are at most 450 mm wide. Points on the map
+do not count as legs. Two persons this close together who each show only one leg also become one.
+This did not happen in 1200 simulator scans of two computed persons with their centres 500 to
+800 mm apart. The two widths are not measured on real persons. Without a map no detections are
+joined.
+
 Use the filter only with the simulator. It can also drop a real person near a wall. If that
 is a second person close to the target, the session does not end with `AMBIGUOUS`. In a test
 with simulator scans and a computed two-leg person, the filter kept 82% of the detections at

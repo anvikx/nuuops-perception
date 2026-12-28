@@ -23,6 +23,11 @@ TARGET_MM = (2428.0, 345.0)
 WALL_POINTS = tuple((3000, 10 * index) for index in range(-24, 25))
 NEAR_LEG_OF_TARGET = tuple((2577, 190 + 5 * index) for index in range(6))
 
+# One person in open space with a detection beside each leg, as in a follow in the simulator that
+# ended AMBIGUOUS at 700 mm.
+LEFT_OF_PERSON = PersonCandidate((1500.0, -260.0), 0.93)
+RIGHT_OF_PERSON = PersonCandidate((1500.0, 260.0), 0.99)
+
 # The size of the simulator map.
 MAP_POINT_COUNT = 16_371
 SCAN_POINT_COUNT = 541
@@ -47,6 +52,11 @@ class FixedDetector:
 def points_around(candidate, count):
     x, y = candidate.position_mm
     return tuple((round(x), round(y) + 10 * index) for index in range(count))
+
+
+def leg(y_mm, width_mm=80):
+    """Three scan points on one leg in open space, with y_mm in the middle."""
+    return tuple((1500, y_mm + offset) for offset in (-width_mm // 2, 0, width_mm // 2))
 
 
 def detect(candidates, points_mm, map_points_mm=WALL_MM):
@@ -119,16 +129,24 @@ def test_leg_nearer_to_the_wall_detection_still_keeps_it():
 
 
 def test_two_persons_near_a_wall_are_each_kept_by_their_own_leg():
-    """Each leg is within 350 mm of both persons, but counts only for its own.
+    """Each inner leg is within 350 mm of both persons, but counts only for its own.
 
-    A leg has 10 points, as many as 100 mm of the wall. With 5 points the first person has fewer
-    than 10% of its points off the map and is dropped.
+    It has 10 points, as many as 100 mm of the wall. One point of each outer leg is visible,
+    because two persons who show only the inner legs look like one person.
     """
     people = (PersonCandidate((2800.0, 0.0), 1.0), PersonCandidate((2800.0, 500.0), 0.92))
     wall = tuple((3000, 10 * index) for index in range(-20, 71))
-    legs = tuple((2700, y + 5 * index) for y in (165, 290) for index in range(10))
+    inner_legs = tuple((2700, y + 5 * index) for y in (165, 290) for index in range(10))
+    outer_legs = ((2700, -120), (2700, 620))
 
-    assert detect(people, wall + legs) == people
+    assert detect(people, wall + inner_legs + outer_legs) == people
+
+
+def test_two_persons_who_show_only_the_inner_legs_become_one():
+    """A known limit: the scan is the same as for one person with a detection beside each leg."""
+    people = (PersonCandidate((1500.0, 0.0), 1.0), PersonCandidate((1500.0, 500.0), 0.92))
+
+    assert detect(people, leg(190) + leg(310)) == (PersonCandidate((1500.0, 250.0), 1.0),)
 
 
 def test_wall_with_all_its_points_nearer_to_another_is_dropped():
@@ -136,6 +154,62 @@ def test_wall_with_all_its_points_nearer_to_another_is_dropped():
     beside = PersonCandidate((2990.0, 0.0), 0.95)
 
     assert detect([ON_WALL, beside], ((2990, 0), (2990, 10))) == ()
+
+
+@pytest.mark.parametrize(
+    "people", [(LEFT_OF_PERSON, RIGHT_OF_PERSON), (RIGHT_OF_PERSON, LEFT_OF_PERSON)]
+)
+def test_two_detections_on_one_pair_of_legs_are_one_person(people):
+    """Two persons near the target end the follow with AMBIGUOUS, but here is only one."""
+    assert detect(people, leg(-120) + leg(120)) == (PersonCandidate((1500.0, 0.0), 0.99),)
+
+
+def test_wall_behind_a_split_person_does_not_hide_the_pair_of_legs():
+    wall = tuple((1800, 50 * index) for index in range(-8, 9))
+    map_mm = np.array(wall, dtype=float)
+
+    joined = detect((LEFT_OF_PERSON, RIGHT_OF_PERSON), leg(-120) + leg(120) + wall, map_mm)
+
+    assert joined == (PersonCandidate((1500.0, 0.0), 0.99),)
+
+
+@pytest.mark.parametrize(("outer_width_mm", "count"), [(450, 1), (452, 2)])
+def test_two_legs_farther_apart_than_one_person_are_two_persons(outer_width_mm, count):
+    people = (LEFT_OF_PERSON, RIGHT_OF_PERSON)
+    leg_mm = outer_width_mm // 2 - 40
+
+    assert len(detect(people, leg(-leg_mm) + leg(leg_mm))) == count
+
+
+@pytest.mark.parametrize(("width_mm", "count"), [(200, 1), (202, 2)])
+def test_detection_with_more_than_one_leg_is_not_joined(width_mm, count):
+    people = (LEFT_OF_PERSON, RIGHT_OF_PERSON)
+
+    assert len(detect(people, leg(-110, width_mm) + leg(150))) == count
+
+
+def test_person_partly_behind_another_is_still_a_second_person():
+    """One leg of the second person is hidden. The first person shows both legs."""
+    people = (PersonCandidate((1500.0, 0.0), 0.99), PersonCandidate((1500.0, 500.0), 0.92))
+
+    assert detect(people, leg(-90) + leg(90) + leg(300)) == people
+
+
+def test_detection_without_a_leg_of_its_own_is_not_joined():
+    """Nothing shows that it is the other leg of the same person."""
+    people = (LEFT_OF_PERSON, RIGHT_OF_PERSON)
+
+    assert detect(people, leg(-120)) == people
+
+
+def test_split_person_beside_a_second_person_leaves_two():
+    second = PersonCandidate((1500.0, 900.0), 0.95)
+    points = leg(-120) + leg(120) + leg(780) + leg(1020)
+
+    assert detect((LEFT_OF_PERSON, second, RIGHT_OF_PERSON), points) == (
+        PersonCandidate((1500.0, 0.0), 0.99),
+        second,
+    )
 
 
 def test_detector_reads_the_unchanged_scan():
