@@ -23,6 +23,7 @@ from nuuops_perception.port.person_detector import PersonDetector
 from nuuops_perception.port.target_tracker import TargetTracker
 from nuuops_perception.service.background_memory import BackgroundMemory
 from nuuops_perception.service.diagnostic_recorder import DiagnosticRecorder
+from nuuops_perception.service.leg_bridge import LegBridge
 from nuuops_perception.service.place_background import PlaceBackground
 from nuuops_perception.service.scan_background import PERSON_RADIUS_MM, ScanBackground
 
@@ -33,6 +34,12 @@ DEFAULT_BACKGROUND_DURATION_NS = 3_000_000_000
 MIN_STABLE_FRAMES = 3
 # A proposal that drifts farther than this from where it first appeared is not stable.
 STABLE_RADIUS_MM = 150.0
+# Longest scan time in which the legs alone keep the target. An estimate. Legs can be a chair,
+# so the detector must find the person again.
+LEG_BRIDGE_LIMIT_NS = 1_000_000_000
+# A detection this near is the target or a second person, so the legs are not used. It is not
+# less than the distance at which the tracker calls two persons ambiguous.
+DETECTION_NEAR_TARGET_MM = 800.0
 # Bounds the log line of an ambiguous end.
 MAX_LOGGED_PERSONS = 5
 _NS_PER_MS = 1_000_000
@@ -60,6 +67,9 @@ class PerceptionSession:
     A person who was locked in a watch can stand still after the lock ends. The next watches of
     the robot do not learn or hide the points near the last measured position of that person.
 
+    When the detector misses a locked person, the legs in the scan keep the target MEASURED for
+    at most LEG_BRIDGE_LIMIT_NS after the last detection.
+
     A target without a matching scan is PREDICTED for at most miss_tolerance_ns.
     """
 
@@ -69,6 +79,7 @@ class PerceptionSession:
         *,
         detector_factory: Callable[[], PersonDetector],
         tracker_factory: Callable[[tuple[float, float], int], TargetTracker],
+        leg_bridge_factory: Callable[[], LegBridge] = LegBridge,
         clock_ns: Callable[[], int] = monotonic_ns,
         stale_timeout_ns: int = DEFAULT_STALE_TIMEOUT_NS,
         stable_duration_ns: int = DEFAULT_STABLE_DURATION_NS,
@@ -89,6 +100,7 @@ class PerceptionSession:
         self._background_duration_ns = background_duration_ns
         self._detector_factory = detector_factory
         self._tracker_factory = tracker_factory
+        self._leg_bridge_factory = leg_bridge_factory
         self._diagnostics = diagnostics
         self._observation = TargetObservation(TargetStatus.IDLE)
         self._stream_id: int | None = None
@@ -107,6 +119,11 @@ class PerceptionSession:
         self._place_background: PlaceBackground | None = None
         self._detector = detector_factory()
         self._tracker: TargetTracker | None = None
+        self._legs = leg_bridge_factory()
+        self._is_bridged = False
+        # The last scan of the lock in which the detector found the target.
+        self._detected_elapsed_ns = 0
+        self._matched_mm = (0.0, 0.0)
         self._clear_target()
 
     @property
@@ -418,6 +435,9 @@ class PerceptionSession:
 
     def _follow(self, frame: ScanFrame, candidates: tuple[PersonCandidate, ...]) -> None:
         candidate_id = self._observation.candidate_id
+        legs = self._find_legs(frame, candidates)
+        if legs is not None:
+            candidates = (*candidates, legs)
         try:
             is_followed = candidate_id is not None and self._advance(frame, candidates)
         except AmbiguousMatch:
@@ -444,7 +464,53 @@ class PerceptionSession:
             return
 
         self._show(frame, TargetStatus.LOCKED, candidate_id, self._velocity_mm_s)
-        self._remember_person()
+        if legs is None and self._matched_elapsed_ns == frame.elapsed_ns:
+            self._end_leg_bridge(frame)
+            self._legs.remember(self._foreground_points(frame), self._position_mm)
+            # The legs can be a chair, so they do not say where a person was.
+            self._remember_person()
+
+    def _find_legs(
+        self, frame: ScanFrame, candidates: tuple[PersonCandidate, ...]
+    ) -> PersonCandidate | None:
+        """Return the target from its legs when the detector found nobody near it."""
+        if self._tracker is None:
+            return None
+
+        if frame.elapsed_ns - self._detected_elapsed_ns > LEG_BRIDGE_LIMIT_NS:
+            return None
+
+        expected_mm, _ = self._tracker.predict(frame.elapsed_ns)
+        is_seen = any(
+            dist(candidate.position_mm, place_mm) <= DETECTION_NEAR_TARGET_MM
+            for candidate in candidates
+            for place_mm in (expected_mm, self._matched_mm)
+        )
+        if is_seen:
+            return None
+
+        legs = self._legs.find(self._foreground_points(frame), expected_mm)
+        if legs is not None and not self._is_bridged:
+            self._is_bridged = True
+            _LOG.info(
+                "the detector missed the target, its legs are at (%.0f, %.0f)", *legs.position_mm
+            )
+        return legs
+
+    def _end_leg_bridge(self, frame: ScanFrame) -> None:
+        if self._is_bridged:
+            gap_ns = frame.elapsed_ns - self._detected_elapsed_ns
+            _LOG.info("the detector found the target again after %d ms", gap_ns // _NS_PER_MS)
+        self._is_bridged = False
+        self._detected_elapsed_ns = frame.elapsed_ns
+
+    def _foreground_points(self, frame: ScanFrame) -> tuple[tuple[int, int], ...]:
+        """Return the points that are not of the learned surroundings."""
+        if self._place_background is None:
+            foreground = self._background.extract_foreground(frame)
+        else:
+            foreground = self._place_background.extract_foreground(frame, None)
+        return () if foreground is None else foreground.points_mm
 
     def _remember_person(self) -> None:
         """Keep the position of a locked person now, because a broken call has no end here."""
@@ -475,6 +541,7 @@ class PerceptionSession:
         match = self._tracker.advance(candidates, frame.elapsed_ns)
         if match is not None:
             self._matched_elapsed_ns = frame.elapsed_ns
+            self._matched_mm, _ = match
         elif frame.elapsed_ns - self._matched_elapsed_ns > self._miss_tolerance_ns:
             return False
         else:
@@ -542,6 +609,10 @@ class PerceptionSession:
 
     def _clear_target(self) -> None:
         self._tracker = None
+        self._legs = self._leg_bridge_factory()
+        self._is_bridged = False
+        self._detected_elapsed_ns = 0
+        self._matched_mm = (0.0, 0.0)
         self._anchor_mm = (0.0, 0.0)
         self._position_mm = (0.0, 0.0)
         self._velocity_mm_s = (0.0, 0.0)

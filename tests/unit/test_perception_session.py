@@ -58,6 +58,8 @@ class PeopleDetector:
         if self.harness.detector_error is not None:
             raise self.harness.detector_error
         self.harness.now_ns += self.harness.detector_delay_ns
+        if self.harness.detector_misses:
+            return ()
 
         points = frame.points_mm
         starts = [
@@ -84,6 +86,7 @@ class Harness:
         self.now_ns = 0
         self.sequence = 0
         self.detector_error = None
+        self.detector_misses = False
         self.detector_delay_ns = 0
         self.detectors = []
         self.start()
@@ -843,3 +846,49 @@ def test_default_learns_three_seconds(harness):
     assert [harness.see().status for _ in range(6)] == [TargetStatus.LOCKED] * 5 + [
         TargetStatus.LOST
     ]
+
+
+def missed(harness, *people):
+    """Observe a scan that shows the people while the detector reports nobody."""
+    harness.detector_misses = True
+    observation = harness.see(*people)
+    harness.detector_misses = False
+    return observation
+
+
+def test_legs_keep_the_target_measured_when_the_detector_misses(harness):
+    harness.lock()
+    harness.see(AHEAD)
+
+    observation = missed(harness, (2050, 0))
+
+    assert observation.status is TargetStatus.LOCKED
+    assert observation.position_source is PositionSource.MEASURED
+    assert observation.position_mm[0] > AHEAD[0]
+
+
+def test_legs_alone_end_after_their_limit(harness):
+    harness.lock()
+    harness.see(AHEAD)
+
+    statuses = [missed(harness, AHEAD).status for _ in range(11)]
+
+    assert statuses == [TargetStatus.LOCKED] * 10 + [TargetStatus.LOST]
+
+
+def test_a_detection_renews_the_time_for_legs(harness):
+    harness.lock()
+    harness.see(AHEAD)
+    for _ in range(8):
+        missed(harness, AHEAD)
+
+    harness.see(AHEAD)
+
+    assert all(missed(harness, AHEAD).status is TargetStatus.LOCKED for _ in range(8))
+
+
+def test_legs_do_not_replace_a_person_who_left(harness):
+    harness.lock()
+    harness.see(AHEAD)
+
+    assert missed(harness).status is TargetStatus.LOST

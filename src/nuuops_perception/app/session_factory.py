@@ -13,6 +13,7 @@ from nuuops_perception.detection.map_filtered_detector import MapFilteredDetecto
 from nuuops_perception.port.person_detector import PersonDetector
 from nuuops_perception.service.background_memory import BackgroundMemory
 from nuuops_perception.service.diagnostic_recorder import DiagnosticRecorder
+from nuuops_perception.service.leg_bridge import LegBridge
 from nuuops_perception.service.perception_session import (
     DEFAULT_BACKGROUND_DURATION_NS,
     DEFAULT_MISS_TOLERANCE_NS,
@@ -41,8 +42,8 @@ def create_session(  # noqa: PLR0913
     Sessions can share the network, because each search keeps its own scan
     memory. Give a recorder to keep diagnostics of each scan. Use one recorder per session.
 
-    Give the static map points to drop the persons that the map explains. The recorder keeps
-    the persons from before this filter.
+    Give the static map points to drop the persons and the legs that the map explains. The
+    recorder keeps the persons from before this filter.
 
     Give the same backgrounds to the sessions of one thread, so that a watch can use the
     background of an earlier watch at its parked place.
@@ -57,6 +58,7 @@ def create_session(  # noqa: PLR0913
     return PerceptionSession(
         detector_factory=create_detector,
         tracker_factory=partial(StoneSoupTracker, diagnostics=diagnostics),
+        leg_bridge_factory=partial(LegBridge, map_points_mm),
         clock_ns=clock_ns,
         stale_timeout_ns=stale_timeout_ns,
         stable_duration_ns=stable_duration_ns,

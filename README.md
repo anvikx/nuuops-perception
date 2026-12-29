@@ -199,6 +199,13 @@ flowchart TD
   before two people give one detection.
 * **No match.** The tracker returns the prediction but does not change its estimate. Thus a
   prediction never becomes evidence for the next one.
+* **Detector misses the person.** After the lock, the session looks for the legs in the scan itself
+  (`service/leg_bridge.py`). It uses at most two groups of points, within 300 mm of the prediction
+  and of a leg in the scan before. Points of the learned surroundings, and points within 200 mm of
+  the static map, do not count. The legs keep the target `MEASURED` for at most 1 s after the last
+  detection, then the normal misses start. They are not used if the detector finds a person within
+  0.8 m. A chair leg looks like a leg, so after the person leaves, the target can stay on a chair
+  for that 1 s. These limits are estimates.
 
 The noise values are estimates for a walking person. They are not measured on the robot.
 
@@ -268,7 +275,7 @@ A predicted proposal cannot be confirmed.
 | --- | --- | --- |
 | `background_duration_ns` | 3 s | Learning time after each `acquire()`. 0 turns it off. |
 | `stable_duration_ns` | 200 ms | Time that a candidate must be stable before a proposal. |
-| `miss_tolerance_ns` | 500 ms | Longest time without a match. 0 ends the target at the first miss. |
+| `miss_tolerance_ns` | 500 ms | Longest time without a match. 0 ends the target at the first miss. After the lock, a scan that shows the legs is not a miss. |
 | `stale_timeout_ns` | 500 ms | Longest age of the newest accepted scan. |
 
 ## Server
