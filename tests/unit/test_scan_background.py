@@ -5,7 +5,7 @@ import pytest
 from nuuops_perception.model.laser_pose import LaserPose
 from nuuops_perception.model.scan_frame import ScanFrame
 from nuuops_perception.model.validation import INT32_MAX, INT32_MIN
-from nuuops_perception.service.scan_background import ScanBackground
+from nuuops_perception.service.scan_background import PERSON_RADIUS_MM, ScanBackground
 
 MS = 1_000_000
 POSE = LaserPose(0, 0, 0.0)
@@ -17,11 +17,11 @@ def scan(elapsed_ms, *points_mm):
     return ScanFrame(1, elapsed_ms, elapsed_ms * MS, points_mm, POSE)
 
 
-def learn(*scans):
+def learn(*scans, person_mm=None):
     """Learn from scans 100 ms apart. The first scan after them is the first to be filtered."""
     background = ScanBackground(len(scans) * 100 * MS)
     for index, points_mm in enumerate(scans):
-        assert background.extract_foreground(scan(index * 100, *points_mm)) is None
+        assert background.extract_foreground(scan(index * 100, *points_mm), person_mm) is None
     return background
 
 
@@ -95,3 +95,36 @@ def test_too_many_cells_is_an_error():
 
     with pytest.raises(ValueError, match="background"):
         ScanBackground(1000 * MS).extract_foreground(scan(0, *points))
+
+
+def test_points_near_the_last_person_are_not_learned():
+    """A person can move to a new place after the learning, and this one must not stay blind."""
+    background = learn(*[[PERSON, CHAIR]] * 10, person_mm=PERSON)
+
+    assert foreground(background, PERSON, CHAIR) == (PERSON,)
+
+
+def test_points_near_the_last_person_are_kept_in_beam_order():
+    background = learn(*[[CHAIR, PERSON]] * 10)
+    frame = scan(1000, CHAIR, PERSON, (5000, 0))
+
+    assert background.extract_foreground(frame, PERSON).points_mm == (PERSON, (5000, 0))
+
+
+def test_area_of_the_last_person_covers_both_legs():
+    """The leg points of a still person were up to 264 mm from the kept position in simulation."""
+    x, y = PERSON
+    leg = (x, y + 264)
+    background = learn(*[[leg]] * 10)
+
+    assert background.extract_foreground(scan(1000, leg), PERSON).points_mm == (leg,)
+
+
+def test_area_of_the_last_person_has_a_limit():
+    x, y = PERSON
+    edge, outside = (x + round(PERSON_RADIUS_MM), y), (x + round(PERSON_RADIUS_MM) + 1, y)
+    background = learn(*[[edge, outside]] * 10)
+
+    kept = background.extract_foreground(scan(1000, edge, outside), PERSON)
+
+    assert kept.points_mm == (edge,)

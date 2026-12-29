@@ -2,6 +2,7 @@
 
 from collections import Counter
 from dataclasses import replace
+from math import dist
 
 from nuuops_perception.model.scan_frame import ScanFrame
 
@@ -10,6 +11,9 @@ CELL_SIZE_MM = 50
 MIN_OCCUPANCY_PERCENT = 30
 # Far above the cells of one room. Bounds the memory of a long learning time.
 MAX_CELLS = 100_000
+# In simulated scans the leg points of a still person were up to 264 mm from the last measured
+# position. The rest is for a small move after it. Not measured on real persons.
+PERSON_RADIUS_MM = 400.0
 
 
 def _to_cell(point_mm: tuple[int, int]) -> tuple[int, int]:
@@ -17,11 +21,16 @@ def _to_cell(point_mm: tuple[int, int]) -> tuple[int, int]:
     return x_mm // CELL_SIZE_MM, y_mm // CELL_SIZE_MM
 
 
+def _is_of_person(point_mm: tuple[int, int], person_mm: tuple[float, float] | None) -> bool:
+    return person_mm is not None and dist(point_mm, person_mm) <= PERSON_RADIUS_MM
+
+
 class ScanBackground:
     """Learn the occupied cells of the first scans, then remove their points from later scans.
 
     Use one instance per robot pose. A person who stands still while it learns becomes
-    background. duration_ns is scan time from the first scan. Zero learns nothing.
+    background, unless the caller knows where the person is. duration_ns is scan time from
+    the first scan. Zero learns nothing.
     """
 
     def __init__(self, duration_ns: int) -> None:
@@ -31,8 +40,12 @@ class ScanBackground:
         self._scans_per_cell: Counter[tuple[int, int]] = Counter()
         self._background: frozenset[tuple[int, int]] | None = None
 
-    def extract_foreground(self, frame: ScanFrame) -> ScanFrame | None:
+    def extract_foreground(
+        self, frame: ScanFrame, person_mm: tuple[float, float] | None = None
+    ) -> ScanFrame | None:
         """Return the scan without background points, or None while the background is learned.
+
+        Points within PERSON_RADIUS_MM of person_mm are not learned and not removed.
 
         Raises:
             ValueError: The learned scans fill more than MAX_CELLS cells.
@@ -41,7 +54,7 @@ class ScanBackground:
             if self._started_ns is None:
                 self._started_ns = frame.elapsed_ns
             if frame.elapsed_ns - self._started_ns < self._duration_ns:
-                self._learn(frame)
+                self._learn(frame, person_mm)
                 return None
             self._background = self._build_background()
         # A learned background can get scans of a new stream, whose time starts again.
@@ -50,13 +63,21 @@ class ScanBackground:
         return replace(
             frame,
             points_mm=tuple(
-                point_mm for point_mm in frame.points_mm if _to_cell(point_mm) not in background
+                point_mm
+                for point_mm in frame.points_mm
+                if _to_cell(point_mm) not in background or _is_of_person(point_mm, person_mm)
             ),
         )
 
-    def _learn(self, frame: ScanFrame) -> None:
+    def _learn(self, frame: ScanFrame, person_mm: tuple[float, float] | None) -> None:
         self._scan_count += 1
-        self._scans_per_cell.update({_to_cell(point_mm) for point_mm in frame.points_mm})
+        self._scans_per_cell.update(
+            {
+                _to_cell(point_mm)
+                for point_mm in frame.points_mm
+                if not _is_of_person(point_mm, person_mm)
+            }
+        )
         if len(self._scans_per_cell) > MAX_CELLS:
             msg = f"background has more than {MAX_CELLS} cells"
             raise ValueError(msg)

@@ -24,7 +24,7 @@ from nuuops_perception.port.target_tracker import TargetTracker
 from nuuops_perception.service.background_memory import BackgroundMemory
 from nuuops_perception.service.diagnostic_recorder import DiagnosticRecorder
 from nuuops_perception.service.place_background import PlaceBackground
-from nuuops_perception.service.scan_background import ScanBackground
+from nuuops_perception.service.scan_background import PERSON_RADIUS_MM, ScanBackground
 
 DEFAULT_STALE_TIMEOUT_NS = 500_000_000
 DEFAULT_STABLE_DURATION_NS = 200_000_000
@@ -56,6 +56,9 @@ class PerceptionSession:
 
     A watch uses the background of its parked place again, if backgrounds holds one that fits
     the first scan. Sessions share that memory, so they must run on one thread.
+
+    A person who was locked in a watch can stand still after the lock ends. The next watches of
+    the robot do not learn or hide the points near the last measured position of that person.
 
     A target without a matching scan is PREDICTED for at most miss_tolerance_ns.
     """
@@ -172,6 +175,7 @@ class PerceptionSession:
             self._observation = replace(
                 pending, status=TargetStatus.LOCKED, velocity_mm_s=self._velocity_mm_s
             )
+            self._remember_person()
 
         return self._observation
 
@@ -321,7 +325,8 @@ class PerceptionSession:
         if background is None or not background.is_at(frame.laser_pose):
             background = self._enter_pose(self._place, frame.laser_pose)
 
-        foreground = background.extract_foreground(frame)
+        person_mm = self._backgrounds.last_person_mm(self._place.robot_id)
+        foreground = background.extract_foreground(frame, person_mm)
         if foreground is not None:
             if self._backgrounds.recall(self._place, frame.laser_pose) is not background:
                 _LOG.info(
@@ -349,8 +354,20 @@ class PerceptionSession:
                 place.robot_id,
                 place.place_id,
             )
+        self._log_last_person(place)
         self._place_background = background
         return background
+
+    def _log_last_person(self, place: ParkedPlace) -> None:
+        person_mm = self._backgrounds.last_person_mm(place.robot_id)
+        if person_mm is not None:
+            _LOG.info(
+                "robot %s: a person was last locked at (%.0f, %.0f), "
+                "so the points within %.0f mm stay visible",
+                place.robot_id,
+                *person_mm,
+                PERSON_RADIUS_MM,
+            )
 
     def _start_proposal(self, frame: ScanFrame, position_mm: tuple[float, float]) -> None:
         self._tracker = self._tracker_factory(position_mm, frame.elapsed_ns)
@@ -414,6 +431,17 @@ class PerceptionSession:
             return
 
         self._show(frame, TargetStatus.LOCKED, candidate_id, self._velocity_mm_s)
+        self._remember_person()
+
+    def _remember_person(self) -> None:
+        """Keep the position of a locked person now, because a broken call has no end here."""
+        shown = self._observation
+        if (
+            self._place is not None
+            and shown.position_mm is not None
+            and shown.position_source is PositionSource.MEASURED
+        ):
+            self._backgrounds.remember_person(self._place.robot_id, shown.position_mm)
 
     def _describe_nearest(self, candidates: tuple[PersonCandidate, ...]) -> str:
         """Return the persons nearest to the target, which can explain its end."""

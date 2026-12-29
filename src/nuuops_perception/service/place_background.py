@@ -44,10 +44,14 @@ class PlaceBackground:
         turned_deg = _turn_deg(self._pose.heading_deg, pose.heading_deg)
         return moved_mm <= MAX_POSITION_CHANGE_MM and turned_deg <= MAX_HEADING_CHANGE_DEG
 
-    def extract_foreground(self, frame: ScanFrame) -> ScanFrame | None:
+    def extract_foreground(
+        self, frame: ScanFrame, person_mm: tuple[float, float] | None
+    ) -> ScanFrame | None:
         """Return the scan without background points, or None while the background is learned.
+
+        The points near person_mm, where a person was last seen, are not learned and not removed.
 
         Raises:
             ValueError: The learned scans fill too many cells.
         """
-        return self._scans.extract_foreground(frame)
+        return self._scans.extract_foreground(frame, person_mm)

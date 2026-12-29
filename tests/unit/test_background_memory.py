@@ -21,8 +21,8 @@ def scan(elapsed_ns, *points_mm):
 
 def learned(place=PLACE):
     background = PlaceBackground(place, POSE, DURATION_NS)
-    background.extract_foreground(scan(5 * DURATION_NS, CHAIR))
-    background.extract_foreground(scan(6 * DURATION_NS, CHAIR))
+    background.extract_foreground(scan(5 * DURATION_NS, CHAIR), None)
+    background.extract_foreground(scan(6 * DURATION_NS, CHAIR), None)
     return background
 
 
@@ -36,7 +36,7 @@ def test_recalled_background_does_not_learn_again_in_a_new_stream():
     # The stream time of a new call starts below the time of the call that learned.
     background = kept().recall(PLACE, POSE)
 
-    assert background.extract_foreground(scan(0, CHAIR, PERSON)).points_mm == (PERSON,)
+    assert background.extract_foreground(scan(0, CHAIR, PERSON), None).points_mm == (PERSON,)
 
 
 @pytest.mark.parametrize("place", [ParkedPlace("nuusku", "stop-2"), ParkedPlace("other", "stop-1")])
@@ -98,6 +98,28 @@ def test_full_memory_drops_the_robot_that_was_kept_least_recently():
 
     recalled = [memory.recall(place, POSE) is not None for place in places]
     assert recalled == [True, False] + [True] * (MAX_ROBOTS - 1)
+
+
+def test_last_person_is_kept_for_each_robot():
+    memory = BackgroundMemory()
+    memory.remember_person("nuusku", PERSON)
+    memory.remember_person("nuusku", CHAIR)
+
+    assert memory.last_person_mm("nuusku") == CHAIR
+    assert memory.last_person_mm("other") is None
+
+
+def test_full_memory_drops_the_person_that_was_seen_least_recently():
+    robots = [f"robot-{number}" for number in range(MAX_ROBOTS + 1)]
+    memory = BackgroundMemory()
+    for robot_id in robots[:MAX_ROBOTS]:
+        memory.remember_person(robot_id, PERSON)
+
+    memory.remember_person(robots[0], PERSON)
+    memory.remember_person(robots[MAX_ROBOTS], PERSON)
+
+    remembered = [memory.last_person_mm(robot_id) is not None for robot_id in robots]
+    assert remembered == [True, False] + [True] * (MAX_ROBOTS - 1)
 
 
 @pytest.mark.parametrize("fields", [("", "stop-1"), ("nuusku", "")])

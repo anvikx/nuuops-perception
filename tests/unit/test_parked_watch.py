@@ -7,11 +7,13 @@ from test_perception_session import AHEAD, MS, PERIOD_MS, POSE, STREAM, ZONE, Ha
 
 from nuuops_perception.model.laser_pose import LaserPose
 from nuuops_perception.model.parked_place import ParkedPlace
+from nuuops_perception.model.position_source import PositionSource
 from nuuops_perception.model.search_state import SearchState
 from nuuops_perception.model.target_observation import TargetObservation
 from nuuops_perception.model.target_status import TargetStatus
 from nuuops_perception.service.background_memory import BackgroundMemory
 from nuuops_perception.service.perception_session import PerceptionSession
+from nuuops_perception.service.scan_background import PERSON_RADIUS_MM
 from nuuops_perception.tracking.stone_soup_tracker import StoneSoupTracker
 
 PLACE = ParkedPlace("nuusku", "stop-1")
@@ -24,6 +26,10 @@ UNSTABLE = TargetObservation(TargetStatus.ACQUIRING, search_state=SearchState.ON
 LEARNING = TargetObservation(TargetStatus.ACQUIRING, search_state=SearchState.LEARNING)
 IN_TOLERANCE = LaserPose(30, 0, 0.3)
 MOVED = LaserPose(60, 0, 0.0)
+NEXT_PLACE = ParkedPlace("nuusku", "stop-2")
+# In the zone, with every point more than PERSON_RADIUS_MM from a person at AHEAD.
+BOX = (AHEAD[0] + round(PERSON_RADIUS_MM) + 140, 0)
+FAR_AHEAD = (AHEAD[0] - round(PERSON_RADIUS_MM) - 140, 0)
 
 
 class WatchHarness(Harness):
@@ -68,6 +74,13 @@ class WatchHarness(Harness):
     def watched_proposal(self):
         self.learn()
         return self.propose()
+
+    def lock_and_leave(self, *people):
+        """Lock the person at AHEAD, then open no new watch. A broken call ends like this."""
+        locked = self.session.confirm(self.watched_proposal().candidate_id)
+        assert locked.status is TargetStatus.LOCKED
+        for person_mm in people:
+            assert self.see(person_mm).status is TargetStatus.LOCKED
 
 
 @pytest.fixture
@@ -363,4 +376,123 @@ def test_gap_that_ends_a_target_is_logged(harness, caplog):
 
     assert [record.getMessage() for record in caplog.records] == [
         f"the scans have a gap of {GAP_MS + PERIOD_MS} ms"
+    ]
+
+
+def test_person_who_stands_still_after_the_lock_is_found_again(harness):
+    """The robot stops 0.8 m from a person, so a new watch learns with the person in view."""
+    harness.lock_and_leave()
+
+    harness.watch(NEXT_PLACE)
+    harness.learn(AHEAD)
+    assert harness.propose().status is TargetStatus.AWAITING_CONFIRMATION
+
+    harness.watch(NEXT_PLACE)
+    assert harness.propose().status is TargetStatus.AWAITING_CONFIRMATION
+
+
+def test_last_person_is_found_again_from_another_robot_position(harness):
+    """The kept position is in the map frame, so it stays correct after the robot moved."""
+    harness.lock_and_leave()
+    next_pose = LaserPose(700, 300, 90.0)
+
+    harness.watch(NEXT_PLACE)
+    for _ in range(LEARNING_SCANS):
+        assert harness.see_from(next_pose, AHEAD) == LEARNING
+
+    assert harness.see_from(next_pose, AHEAD).search_state is SearchState.ONE_UNSTABLE
+
+
+def test_known_background_does_not_hide_the_last_person(harness):
+    """The person was locked where the kept background has an object."""
+    harness.learn(AHEAD)
+    assert harness.see(AHEAD).search_state is SearchState.NOBODY
+    harness.backgrounds.remember_person(PLACE.robot_id, AHEAD)
+    harness.watch()
+
+    assert harness.propose().status is TargetStatus.AWAITING_CONFIRMATION
+
+
+@pytest.mark.parametrize(
+    "end", [WatchHarness.see_late, WatchHarness.see_after_gap], ids=["slow", "gap"]
+)
+def test_person_is_found_again_after_a_stale_lock(harness, end):
+    harness.lock_and_leave()
+    assert end(harness, AHEAD).status is TargetStatus.STALE
+
+    harness.watch(NEXT_PLACE)
+    harness.learn(AHEAD)
+
+    assert harness.propose().status is TargetStatus.AWAITING_CONFIRMATION
+
+
+def test_predicted_positions_are_not_remembered(harness):
+    harness.lock_and_leave((2100, 0), (2200, 0))
+    measured_mm = harness.backgrounds.last_person_mm(PLACE.robot_id)
+    predicted = harness.see()
+
+    assert predicted.position_source is PositionSource.PREDICTED
+    assert predicted.position_mm != measured_mm
+    assert harness.backgrounds.last_person_mm(PLACE.robot_id) == measured_mm
+
+
+def test_each_measured_scan_of_the_lock_moves_the_remembered_position(harness):
+    harness.lock_and_leave()
+    observation = harness.see((2100, 0))
+
+    assert observation.position_source is PositionSource.MEASURED
+    assert harness.backgrounds.last_person_mm(PLACE.robot_id) == observation.position_mm
+
+
+def test_person_who_was_not_locked_is_not_remembered(harness):
+    harness.watched_proposal()
+    harness.watch(NEXT_PLACE)
+    harness.learn(AHEAD)
+
+    assert harness.see(AHEAD).search_state is SearchState.NOBODY
+
+
+def test_objects_away_from_the_last_person_are_learned(harness):
+    harness.lock_and_leave()
+    harness.watch(NEXT_PLACE)
+    harness.learn(AHEAD, BOX)
+
+    harness.see(AHEAD, BOX)
+    harness.see(AHEAD, BOX)
+    assert harness.see(AHEAD, BOX).status is TargetStatus.AWAITING_CONFIRMATION
+
+
+def test_next_lock_replaces_the_last_person(harness):
+    harness.lock_and_leave()
+    harness.watch()
+    for _ in range(3):
+        proposed = harness.see(FAR_AHEAD)
+    assert harness.session.confirm(proposed.candidate_id).status is TargetStatus.LOCKED
+
+    harness.watch(NEXT_PLACE)
+    harness.learn(AHEAD)
+
+    assert harness.see(AHEAD).search_state is SearchState.NOBODY
+
+
+def test_other_robot_does_not_use_the_last_person(harness):
+    harness.lock_and_leave()
+    harness.watch(ParkedPlace("other", "stop-1"))
+    harness.learn(AHEAD)
+
+    assert harness.see(AHEAD).search_state is SearchState.NOBODY
+
+
+def test_area_of_the_last_person_is_logged_once(harness, caplog):
+    harness.lock_and_leave()
+    harness.watch()
+
+    with caplog.at_level("INFO"):
+        harness.see()
+        harness.see()
+
+    assert [record.getMessage() for record in caplog.records] == [
+        "robot nuusku: the surroundings of 'stop-1' are known from an earlier watch",
+        f"robot nuusku: a person was last locked at (2000, -2), so the points within"
+        f" {PERSON_RADIUS_MM:.0f} mm stay visible",
     ]
