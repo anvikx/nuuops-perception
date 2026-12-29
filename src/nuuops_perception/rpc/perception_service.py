@@ -67,6 +67,7 @@ class PerceptionService(pb_grpc.PerceptionServicer):
         try:
             async for reply in self._replies(call, request_iterator, context):
                 await self._send(reply, context)
+                call.sent(self._clock_ns())
         except CallRefusedError as refused:
             refusal = refused
             _LOG.warning(

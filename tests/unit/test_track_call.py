@@ -50,7 +50,9 @@ class Bench:
         self.request_id += 1
         event = pb.ClientEvent(request_id=self.request_id, **payload)
         job = self.call.begin(event, self.now_ns)
-        return self.call.finish(job(), self.now_ns)
+        reply = self.call.finish(job(), self.now_ns)
+        self.call.sent(self.now_ns)
+        return reply
 
     def open(self, static_map=None):
         acquire = pb.AcquireTarget(

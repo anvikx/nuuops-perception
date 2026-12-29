@@ -33,6 +33,7 @@ class ScriptedSession:
         self.waits_ns = []
         self.confirmed = []
         self.interrupted = []
+        self.detection_ns = 0
 
     def acquire(self, stream_id, zone):
         self.acquired.append((stream_id, zone))

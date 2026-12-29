@@ -96,6 +96,7 @@ class PerceptionSession:
         self._deadline_ns = 0
         # Time that _process() used for the last scan.
         self._processing_ns = 0
+        self._detection_ns = 0
         # Outlives an acquisition, so a new one cannot accept an older scan of the stream.
         self._last_frame: ScanFrame | None = None
         self._last_elapsed_ns: int | None = None
@@ -107,6 +108,11 @@ class PerceptionSession:
         self._detector = detector_factory()
         self._tracker: TargetTracker | None = None
         self._clear_target()
+
+    @property
+    def detection_ns(self) -> int:
+        """Time that the person detector used for the last scan, or 0 when it did not finish."""
+        return self._detection_ns
 
     def acquire(self, stream_id: int, zone: AcquisitionZone) -> TargetObservation:
         """Drop any target and look for a new one in the zone.
@@ -238,6 +244,7 @@ class PerceptionSession:
         )
 
     def _observe(self, frame: ScanFrame, age_ns: int, waited_ns: int) -> ScanOutcome:
+        self._detection_ns = 0
         self._expire(waited_ns)
         if not self._accepts(frame):
             if self._observation.status is TargetStatus.STALE:
@@ -285,12 +292,18 @@ class PerceptionSession:
             if self._observation.status in _PENDING:
                 self._search(frame)
             else:
-                self._follow(frame, self._detector.detect(frame))
+                self._follow(frame, self._detect(frame))
         except AmbiguousMatch:
             self._finish(TargetStatus.AMBIGUOUS)
         except Exception:
             self._finish(TargetStatus.LOST)
             raise
+
+    def _detect(self, frame: ScanFrame) -> tuple[PersonCandidate, ...]:
+        started_ns = self._clock_ns()
+        candidates = self._detector.detect(frame)
+        self._detection_ns = self._clock_ns() - started_ns
+        return candidates
 
     def _search(self, frame: ScanFrame) -> None:
         zone = self._zone
@@ -298,7 +311,7 @@ class PerceptionSession:
         if zone is None or foreground is None:
             return
 
-        candidates = self._detector.detect(foreground)
+        candidates = self._detect(foreground)
         in_zone = tuple(
             candidate for candidate in candidates if zone.contains(candidate.position_mm)
         )

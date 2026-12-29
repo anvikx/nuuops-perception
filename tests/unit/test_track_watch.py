@@ -348,6 +348,7 @@ def test_lock_and_end_are_logged(bench, caplog):
         "the confirmation of 'abc' is requested",
         "the target abc is locked",
         "the call ended with LOST",
+        "the last MEASURED answer was for scan 3, measured 100 ms ago and sent 100 ms ago",
         "answered scans: 4, slowest 0 ms",
     ]
 

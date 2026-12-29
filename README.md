@@ -437,6 +437,28 @@ It has lines for:
 * A candidate that a watch drops because its scan is too old: the age of the scan and the time
   of the search.
 * Each refused call, with its gRPC status.
+* Each scan answer that took 200 ms or more from the receipt of the scan to the send of the
+  answer, with the time of each step.
+* At the end of a call, the scan that is still open and the last answer with a `MEASURED`
+  position. If the core job still ran, one more line gives its times when it ends.
+
+A slow answer looks like this, on one line:
+
+```text
+slow answer to scan 255, 356 ms (LOCKED, MEASURED): came 12 ms after the last reply, 0 skipped
+before it, age at send 20 ms; start wait 7 ms, core 341 ms with detection 330 ms, loop wait 5 ms,
+send 3 ms
+```
+
+* `start wait`: from the receipt to the start of the core job.
+* `core`: the core job. `detection` is its part for the network with the work before and after it,
+  and the wall filter.
+* `loop wait`: from the end of the core job until the event loop takes the answer.
+* `send`: until gRPC took the reply. The client can get it later.
+* `skipped`: scans that the client did not send, from the jump in the sequence.
+
+The server cannot see how long a scan waited in the gRPC transport or in the client after its
+`age_at_send_ns`. A scan that came 0 ms after the last reply can be one that waited.
 
 The last line of a call shows the speed of the server, for example `answered scans: 120, slowest
 260 ms, one without an answer after 169 ms`. `the call closed with no terminal observation` before

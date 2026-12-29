@@ -33,6 +33,7 @@ from nuuops_perception.rpc.inference_worker import InferenceWorker
 from nuuops_perception.rpc.limits import MIN_STALE_TIMEOUT_NS, OPEN_LIMIT_NS, STUCK_CORE_LIMIT_NS
 from nuuops_perception.rpc.perception_service import PerceptionService
 from nuuops_perception.rpc.robot_authorizer import RobotAuthorizer
+from nuuops_perception.rpc.scan_timing import SLOW_ANSWER_NS
 from nuuops_perception.rpc.server_binding import ServerBinding
 from nuuops_perception.wire.v1 import perception_pb2 as pb
 from nuuops_perception.wire.v1 import perception_pb2_grpc as pb_grpc
@@ -619,3 +620,28 @@ def test_robot_that_the_configuration_does_not_allow_is_refused(session, caplog)
 
     # The client gets the refusal, but the operator of the server sees only the log.
     assert "refused with PERMISSION_DENIED: the caller is not allowed for this robot" in caplog.text
+
+
+def test_slow_answer_over_the_link_is_logged(session, caplog):
+    """The service must report each send to its call, or no answer can be logged as slow."""
+
+    def slow(_frame):
+        stage_clock.now_ns += SLOW_ANSWER_NS
+        return TargetObservation(TargetStatus.ACQUIRING)
+
+    session.on_scan = slow
+    stage_clock = Stage(session)
+
+    async def scenario(stage):
+        client = await stage.opened()
+        await client.scan(sequence=1)
+        # The reply to the next scan proves that the server noted the send of the first.
+        session.on_scan = None
+        await client.scan(sequence=2)
+
+    with caplog.at_level("INFO"):
+        asyncio.run(stage_clock.play(scenario))
+
+    slow_lines = [text for text in caplog.messages if "slow answer" in text]
+    assert len(slow_lines) == 1
+    assert "slow answer to scan 1, 200 ms" in slow_lines[0]

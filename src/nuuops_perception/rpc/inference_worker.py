@@ -4,15 +4,25 @@ import logging
 from concurrent.futures import Future, ThreadPoolExecutor
 
 from nuuops_perception.rpc.core_answer import CoreAnswer
+from nuuops_perception.rpc.limits import NANOSECONDS_PER_MILLISECOND
 from nuuops_perception.rpc.track_call import CoreJob
 
 _LOG = logging.getLogger(__name__)
 
 
-def _log_failure(ended: Future[CoreAnswer]) -> None:
+def _log_late_end(ended: Future[CoreAnswer]) -> None:
     error = ended.exception()
     if error is not None:
         _LOG.error("a core job failed after its call ended", exc_info=error)
+        return
+
+    answer = ended.result()
+    _LOG.info(
+        "the core job of an ended call took %d ms, detection %d ms, after a wait of %d ms",
+        answer.processing_ns // NANOSECONDS_PER_MILLISECOND,
+        answer.detection_ns // NANOSECONDS_PER_MILLISECOND,
+        (answer.started_ns - answer.receipt_ns) // NANOSECONDS_PER_MILLISECOND,
+    )
 
 
 class InferenceWorker:
@@ -46,8 +56,8 @@ class InferenceWorker:
 
         _LOG.warning("a core job still runs after its call ended, so new calls are refused")
         self._abandoned.append(running)
-        # No call waits for this job, so only the log can show its failure.
-        running.add_done_callback(_log_failure)
+        # No call waits for this job, so only the log can show its failure or its times.
+        running.add_done_callback(_log_late_end)
 
     def shutdown(self) -> None:
         """Drop the queued jobs and let the thread end after the job that runs."""

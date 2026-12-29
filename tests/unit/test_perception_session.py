@@ -490,6 +490,17 @@ def test_slow_scan_shows_duration(harness, recorder):
     assert frame.processing_ns == 500 * MS
 
 
+def test_detection_time_is_of_the_last_scan_only(harness):
+    """A scan without detection must not show the slow detection of the scan before it."""
+    harness.detector_delay_ns = 70 * MS
+    frame = harness.frame(AHEAD)
+    harness.session.observe(frame)
+    assert harness.session.detection_ns == 70 * MS
+
+    harness.session.observe(frame)
+    assert harness.session.detection_ns == 0
+
+
 def test_failed_scan_shows_error(harness, recorder):
     harness.lock()
     harness.detector_error = RuntimeError("detector broke")

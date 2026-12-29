@@ -39,9 +39,10 @@ class TrackCall:
     """Turns the checked client events of one call into core jobs and replies.
 
     The owner calls begin() for an event, runs the returned job on the one thread that
-    owns the core, and gives the answer to finish(). The job touches only the session and
-    the clock. All other state stays on the thread of the owner, so expire() can end the
-    call from the time limits alone while a job is still busy.
+    owns the core, and gives the answer to finish(). After the send of each reply it calls
+    sent(). The job touches only the session and the clock. All other state stays on the
+    thread of the owner, so expire() can end the call from the time limits alone while a job
+    is still busy.
 
     The owner calls close() when the call ends for any reason.
     """
@@ -52,16 +53,18 @@ class TrackCall:
         self._slots = slots
         self._session_factory = session_factory
         self._clock_ns = clock_ns
-        self._deadlines = CallDeadlines(clock_ns())
+        opened_ns = clock_ns()
+        self._deadlines = CallDeadlines(opened_ns)
         self._kind = CallKind.ATTEMPT
         self._confirmation = ConfirmationRequest()
         self._slot: tuple[str, int] | None = None
         self._session: PerceptionSession | None = None
         self._stream_id = 0
         self._request_id = 0
+        self._receipt_ns = opened_ns
         # The scan that the request in progress brought and that is a new measurement.
         self._scan_sequence: int | None = None
-        self._scan_timing = ScanTiming()
+        self._scan_timing = ScanTiming(opened_ns)
         # The candidate that the request in progress confirms, and the one of the last reply.
         self._confirming_id: str | None = None
         self._proposed_id: str | None = None
@@ -83,6 +86,7 @@ class TrackCall:
             CallRefusedError: ALREADY_EXISTS when another call owns the robot.
         """
         self._request_id = event.request_id
+        self._receipt_ns = receipt_ns
         self._scan_sequence = None
         self._confirming_id = None
 
@@ -109,7 +113,7 @@ class TrackCall:
             msg = "a watch needs the search state of each search"
             raise ValueError(msg)
         if self._scan_sequence is not None:
-            self._scan_timing.answered(answer.processing_ns)
+            self._scan_timing.answered(answer, now_ns)
         self._deadlines.core_answered(now_ns)
         self._mirror(observation, now_ns)
         self._log_candidate(observation)
@@ -117,6 +121,7 @@ class TrackCall:
         if observation.status in _ACTIVE:
             expired = self.expire(now_ns)
             if expired is not None:
+                self._scan_timing.replaced()
                 return expired
         else:
             self._end(observation.status.name)
@@ -134,6 +139,12 @@ class TrackCall:
                 confirmation_left_ns=self._confirmation.left_ns(now_ns),
             ),
         )
+
+    def sent(self, now_ns: int) -> None:
+        """Note that the last reply was sent at now_ns, and log a slow scan answer."""
+        slow_answer = self._scan_timing.sent(now_ns)
+        if slow_answer is not None:
+            self._log(slow_answer)
 
     def expire(self, now_ns: int) -> pb.ServerEvent | None:
         """Return the terminal event of a reached limit, or None while all limits hold.
@@ -159,7 +170,10 @@ class TrackCall:
 
         if not self._is_ended:
             self._log("the call closed with no terminal observation")
-        self._log(self._scan_timing.summary(self._clock_ns()))
+        now_ns = self._clock_ns()
+        for detail in self._scan_timing.end_details(now_ns):
+            self._log(detail)
+        self._log(self._scan_timing.summary(now_ns))
 
         robot_id, claim = self._slot
         self._slot = None
@@ -238,7 +252,9 @@ class TrackCall:
             return self._timed(session.current)
 
         self._scan_sequence = scan.sequence
-        self._scan_timing.received(receipt_ns)
+        self._scan_timing.received(
+            sequence=scan.sequence, receipt_ns=receipt_ns, age_at_send_ns=scan.age_at_send_ns
+        )
         frame = decode_scan(scan, self._stream_id)
         age_at_send_ns = scan.age_at_send_ns
         clock_ns = self._clock_ns
@@ -249,15 +265,26 @@ class TrackCall:
             waited_ns = clock_ns() - receipt_ns
             return session.observe(frame, age_ns=age_at_send_ns + waited_ns, waited_ns=waited_ns)
 
-        return self._timed(observe)
+        return self._timed(observe, lambda: session.detection_ns)
 
-    def _timed(self, call_core: Callable[[], TargetObservation]) -> CoreJob:
+    def _timed(
+        self,
+        call_core: Callable[[], TargetObservation],
+        read_detection_ns: Callable[[], int] = lambda: 0,
+    ) -> CoreJob:
         clock_ns = self._clock_ns
+        receipt_ns = self._receipt_ns
 
         def job() -> CoreAnswer:
             started_ns = clock_ns()
             observation = call_core()
-            return CoreAnswer(observation, clock_ns() - started_ns)
+            return CoreAnswer(
+                observation,
+                receipt_ns=receipt_ns,
+                started_ns=started_ns,
+                ended_ns=clock_ns(),
+                detection_ns=read_detection_ns(),
+            )
 
         return job
 

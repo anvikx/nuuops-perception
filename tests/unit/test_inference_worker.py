@@ -8,10 +8,20 @@ import threading
 
 import pytest
 
+from nuuops_perception.model.target_observation import TargetObservation
+from nuuops_perception.model.target_status import TargetStatus
+from nuuops_perception.rpc.core_answer import CoreAnswer
 from nuuops_perception.rpc.inference_worker import InferenceWorker
 
 WAIT_S = 10
 CORE_FAULT = "detector state 42"
+LATE_ANSWER = CoreAnswer(
+    TargetObservation(TargetStatus.ACQUIRING),
+    receipt_ns=1_000_000,
+    started_ns=8_000_000,
+    ended_ns=349_000_000,
+    detection_ns=330_000_000,
+)
 
 
 class HeldJob:
@@ -27,7 +37,7 @@ class HeldJob:
         assert self.release.wait(WAIT_S), "the test did not release the job"
         if self.error is not None:
             raise self.error
-        return threading.current_thread().name
+        return LATE_ANSWER
 
 
 @pytest.fixture
@@ -121,3 +131,17 @@ def test_failure_of_a_job_that_runs_after_its_call_ended_is_logged(worker, held,
     worker.start(lambda: None).result(WAIT_S)
 
     assert CORE_FAULT in caplog.text
+
+
+def test_times_of_a_job_that_runs_after_its_call_ended_are_logged(worker, held, caplog):
+    """The call logged its end before the job did, so only this line can show the core time."""
+    job, running = held
+
+    with caplog.at_level(logging.INFO):
+        worker.settle(running)
+        job.release.set()
+        worker.start(lambda: None).result(WAIT_S)
+
+    assert [record.getMessage() for record in caplog.records][1:] == [
+        "the core job of an ended call took 341 ms, detection 330 ms, after a wait of 7 ms"
+    ]
